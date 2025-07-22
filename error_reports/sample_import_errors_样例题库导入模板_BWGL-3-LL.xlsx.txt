@@ -1,0 +1,5 @@
+导入错误报告 (2025-07-22 15:47:22)
+==================================================
+总错误数: 1
+
+ : 读取Excel文件错误: Excel file format cannot be determined, you must specify an engine manually.
