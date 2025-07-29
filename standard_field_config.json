@@ -1,0 +1,44 @@
+{
+  "standard_fields": {
+    "ID\nID": "question_id",
+    "题库名称\nBank Name": "question_bank_name",
+    "题型代码\nQuestion Type": "question_type_code",
+    "题号\nQuestion Number": "question_number",
+    "试题（题干）\nQuestion Stem": "question_stem",
+    "试题（选项A）\nOption A": "option_a",
+    "试题（选项B）\nOption B": "option_b",
+    "试题（选项C）\nOption C": "option_c",
+    "试题（选项D）\nOption D": "option_d",
+    "试题（选项E）\nOption E": "option_e",
+    "【图】及位置\nImage Location": "image_location",
+    "正确答案\nCorrect Answer": "correct_answer",
+    "难度代码\nDifficulty Code": "difficulty_code",
+    "一致性代码\nConsistency Code": "consistency_code",
+    "解析\nAnalysis": "analysis"
+  },
+  "question_types": {
+    "B": "B（单选题）",
+    "G": "G（多选题）",
+    "C": "C（判断题）",
+    "T": "T（填空题）",
+    "D": "D（简答题）",
+    "U": "U（计算题）",
+    "W": "W（论述题）",
+    "E": "E（案例分析题）",
+    "F": "F（综合题）"
+  },
+  "difficulty_codes": {
+    "1": "1（很简单）",
+    "2": "2（简单）",
+    "3": "3（中等）",
+    "4": "4（困难）",
+    "5": "5（很难）"
+  },
+  "consistency_codes": {
+    "1": "1（很低）",
+    "2": "2（低）",
+    "3": "3（中等）",
+    "4": "4（高）",
+    "5": "5（很高）"
+  }
+}

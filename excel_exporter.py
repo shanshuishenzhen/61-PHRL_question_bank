@@ -107,19 +107,19 @@ def export_questions_to_excel(questions, output_path, bank_name="样例题库"):
         
         # 创建行数据
         row = {
-            '题库名称\nBank Name': bank_name,
+            '题库名称\nQuestion Bank Name': bank_name,
             '试题ID\nQuestion ID': q.get("id", ""),
             '序号\nSerial Number': "",
             '认定点代码\nCertification Point Code': "",
             '题型代码\nQuestion Type Code': q.get("type_name", ""),
             '题号\nQuestion Number': "",
-            '试题（题干）\nQuestion (Stem)': q.get("stem", ""),
-            '试题（选项A）\nQuestion (Option A)': option_a,
-            '试题（选项B）\nQuestion (Option B)': option_b,
-            '试题（选项C）\nQuestion (Option C)': option_c,
-            '试题（选项D）\nQuestion (Option D)': option_d,
-            '试题（选项E）\nQuestion (Option E)': option_e,
-            '【图】及位置\nImage and Position': "",
+            '试题（题干）\nQuestion Stem': q.get("stem", ""),
+            '试题（选项A）\nOption A': option_a,
+            '试题（选项B）\nOption B': option_b,
+            '试题（选项C）\nOption C': option_c,
+            '试题（选项D）\nOption D': option_d,
+            '试题（选项E）\nOption E': option_e,
+            '【图】及位置\nImage Location': "",
             '正确答案\nCorrect Answer': q.get("answer", ""),
             '难度代码\nDifficulty Code': f"{int(float(q.get('difficulty', 0.5))*5)}（{'很简单' if float(q.get('difficulty', 0.5)) < 0.2 else '简单' if float(q.get('difficulty', 0.5)) < 0.4 else '中等' if float(q.get('difficulty', 0.5)) < 0.6 else '困难' if float(q.get('difficulty', 0.5)) < 0.8 else '很难'}）",
             '一致性代码\nConsistency Code': "3（中等）",
@@ -158,19 +158,19 @@ def export_db_questions_to_excel(db_session, output_path, bank_name=None):
     for q in questions:
         # 创建行数据
         row = {
-            '题库名称\nBank Name': q.question_bank.name if q.question_bank else "",
+            '题库名称\nQuestion Bank Name': q.question_bank.name if q.question_bank else "",
             '试题ID\nQuestion ID': q.id,
             '序号\nSerial Number': "",
             '认定点代码\nCertification Point Code': "",
             '题型代码\nQuestion Type Code': q.question_type_code,
             '题号\nQuestion Number': "",
-            '试题（题干）\nQuestion (Stem)': q.stem,
-            '试题（选项A）\nQuestion (Option A)': q.option_a,
-            '试题（选项B）\nQuestion (Option B)': q.option_b,
-            '试题（选项C）\nQuestion (Option C)': q.option_c,
-            '试题（选项D）\nQuestion (Option D)': q.option_d,
-            '试题（选项E）\nQuestion (Option E)': q.option_e,
-            '【图】及位置\nImage and Position': q.image_info,
+            '试题（题干）\nQuestion Stem': q.stem,
+            '试题（选项A）\nOption A': q.option_a,
+            '试题（选项B）\nOption B': q.option_b,
+            '试题（选项C）\nOption C': q.option_c,
+            '试题（选项D）\nOption D': q.option_d,
+            '试题（选项E）\nOption E': q.option_e,
+            '【图】及位置\nImage Location': q.image_info,
             '正确答案\nCorrect Answer': q.correct_answer,
             '难度代码\nDifficulty Code': q.difficulty_code,
             '一致性代码\nConsistency Code': q.consistency_code,
@@ -199,11 +199,11 @@ def export_paper_rules_to_excel(rules, output_path):
     data = []
     for rule in rules:
         row = {
-            '题库名称\nBank Name': rule.get('bank_name', ''),
+            '题库名称\nQuestion Bank Name': rule.get('bank_name', ''),
             '题型代码\nQuestion Type Code': rule.get('question_type', ''),
             '认定点代码\nCertification Point Code': rule.get('cert_point', ''),
             '难度代码\nDifficulty Code': rule.get('difficulty', ''),
-            '题目数量\nQuestion Count': rule.get('count', 0),
+            '题量\nQuestion Count': rule.get('count', 0),
             '分值\nScore Value': rule.get('score_per_question', 0),
             '备注\nRemarks': rule.get('remarks', '')
         }
@@ -222,18 +222,5 @@ def export_paper_rules_to_excel(rules, output_path):
     
     return len(data)
 
-if __name__ == '__main__':
-    # 用于直接测试此脚本
-    DATABASE_URL = 'sqlite:///local_dev.db'
-    EXCEL_FILE_PATH = 'questions_export.xlsx'
-    
-    engine = create_engine(DATABASE_URL)
-    SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-    db = SessionLocal()
-    
-    try:
-        print("开始导出题目到Excel...")
-        count = export_db_questions_to_excel(db, EXCEL_FILE_PATH)
-        print(f"导出完成。共导出 {count} 道题目到 {EXCEL_FILE_PATH}")
-    finally:
-        db.close()
+# 此模块用于将题目数据导出到Excel文件
+# 可通过其他模块调用相关导出函数

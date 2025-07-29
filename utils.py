@@ -2,27 +2,31 @@ import uuid
 
 def parse_question_id(id_str):
     """
-    Parses the composite question ID string into its components.
-    Example ID: "A-B-C-KP001-001"
-    Returns a dictionary with components or raises ValueError on invalid format.
+    解析题目ID字符串，返回结构化数据
+    标准9段格式：第1段-第2段-第3段-第4段-第5段-第6段-第7段-第8段-第9段
+    例如：BWGL-3-LL-B-A-A-A-001-001
+    其中：
+    - 第1段：题库代码（BWGL）
+    - 第2段：等级代码（3）
+    - 第3段：类别代码（LL）
+    - 第4段：题型代码缩写（B-单选题）
+    - 第5-7段：三级代码（A-A-A）
+    - 第8段：知识点代码（001）
+    - 第9段：顺序号（001）
     """
     parts = id_str.strip().split('-')
-    # Expecting at least 3 parts for level codes, 1 for knowledge point, 1 for sequence
-    if len(parts) < 5: 
-        raise ValueError(f"Invalid ID format: '{id_str}'. Expected at least 5 parts separated by hyphens (e.g., L1-L2-L3-KP-SEQ).")
+    if len(parts) != 9:
+        raise ValueError(f"ID格式错误: '{id_str}'. 应为9段格式'题库代码-等级代码-类别代码-题型代码缩写-一级代码-二级代码-三级代码-知识点代码-顺序号'")
     
-    sequence_number = parts[-1]
-    knowledge_point_code = parts[-2]
-    level_codes = parts[:-2]
-
-    if not sequence_number.isdigit():
-        raise ValueError(f"Invalid sequence number in ID '{id_str}': '{sequence_number}' is not a number.")
-
     return {
         "full_id": id_str,
-        "level_codes": level_codes, # List of strings, e.g., ['A', 'B', 'C']
-        "knowledge_point_code": knowledge_point_code, # String, e.g., 'KP001'
-        "sequence_number": sequence_number # String, e.g., '001'
+        "bank_code": parts[0],
+        "level_code": parts[1],
+        "category_code": parts[2],
+        "question_type_code": parts[3],
+        "level_codes": [parts[4], parts[5], parts[6]], # 三级代码列表
+        "knowledge_point_code": parts[7],
+        "sequence_number": parts[8]
     }
 
 def generate_question_id(level_codes, knowledge_point_code, sequence_number):

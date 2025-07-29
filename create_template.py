@@ -16,7 +16,7 @@ def create_question_bank_template():
     # 创建示例数据
     template_data = {
         '题库名称\nBank Name': ['保卫管理员（三级）理论']*4,
-        'ID\nID': ['B-A-B-C-001-001', 'G-A-B-C-001-002', 'C-A-B-C-001-003', 'T-A-B-C-001-004'],
+        'ID\nID': ['BWGL-3-LL-B-A-A-A-001-001', 'BWGL-3-LL-G-A-A-A-001-002', 'BWGL-3-LL-C-A-A-A-001-003', 'BWGL-3-LL-T-A-A-A-001-004'],
         '序号\nSerial Number': ['1', '2', '3', '4'],
         '认定点代码\nCertification Point Code': ['A-B-C-001', 'A-B-C-001', 'A-B-C-001', 'A-B-C-001'],
         '题型代码\nQuestion Type': ['B（单选题）', 'G（多选题）', 'C（判断题）', 'T（填空题）'],

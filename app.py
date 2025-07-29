@@ -11,7 +11,7 @@ import mimetypes
 import re
 import time
 from models import Base, Question, Paper, PaperQuestion, QuestionGroup, QuestionBank
-from excel_importer import import_questions_from_excel, export_error_report
+from excel_importer import import_questions_from_excel_standard as import_questions_from_excel, export_error_report
 from excel_exporter import export_db_questions_to_excel
 from paper_generator import PaperGenerator
 import datetime
@@ -28,6 +28,12 @@ csrf = CSRFProtect(app)
 app.config['UPLOAD_FOLDER'] = 'uploads'
 os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
 
+# 添加CSRF token到模板上下文
+@app.context_processor
+def inject_csrf_token():
+    from flask_wtf.csrf import generate_csrf
+    return dict(csrf_token=generate_csrf)
+
 # 数据库配置
 # 优先使用环境变量，没有则使用SQLite作为开发数据库
 DATABASE_URL = os.environ.get('DATABASE_URL', 'sqlite:///local_dev.db')
@@ -35,11 +41,11 @@ DATABASE_URL = os.environ.get('DATABASE_URL', 'sqlite:///local_dev.db')
 try:
     engine = create_engine(DATABASE_URL)
     with engine.connect() as connection:
-        print("✅ Database connection successful")
+        print("Database connection successful")
     Base.metadata.create_all(engine)
     SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 except Exception as e:
-    print(f"❌ Database connection failed: {e}")
+    print(f"Database connection failed: {e}")
     raise
 
 # 文件上传白名单
@@ -315,7 +321,6 @@ index_template = """
                 <thead>
                     <tr>
                         <th>题库名称</th>
-                        <th>创建时间</th>
                         <th>题目数量</th>
                         <th>操作</th>
                     </tr>
@@ -324,12 +329,12 @@ index_template = """
                     {% if banks %}
                         {% for bank in banks %}
                             <tr>
-                                <td>{{ bank.name }}</td>
-                                <td>{{ bank.created_at.strftime('%Y-%m-%d %H:%M') if bank.created_at }}</td>
-                                <td>{{ bank.question_count }}</td>
+                                <td><a href="{{ url_for('manage_bank_questions', bank_id=bank['id']) }}" style="color: #007bff; text-decoration: none;">{{ bank['name'] }}</a></td>
+                                <td>{{ bank['question_count'] }}</td>
                                 <td>
-                                    <form method="post" action="{{ url_for('delete_bank', bank_id=bank.id) }}" style="display: inline-block;" 
-                                          onsubmit="return confirm('确定要删除题库【{{ bank.name }}】吗？此操作会同时删除该题库下所有题目！')">
+                                    <a href="{{ url_for('manage_bank_questions', bank_id=bank['id']) }}" class="btn btn-primary" style="padding: 4px 12px; font-size: 0.9em; margin-right: 5px;">📝 管理试题</a>
+                                    <form method="post" action="{{ url_for('delete_bank', bank_id=bank['id']) }}" style="display: inline-block;" 
+                                          onsubmit="return confirm('确定要删除题库【{{ bank['name'] }}】吗？此操作会同时删除该题库下所有题目！')">
                                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                                         <button type="submit" class="btn btn-danger" style="padding: 4px 12px; font-size: 0.9em; border: none; border-radius: 4px; cursor: pointer;">🗑️ 删除</button>
                                     </form>
@@ -338,7 +343,7 @@ index_template = """
                         {% endfor %}
                     {% else %}
                         <tr>
-                            <td colspan="4" style="text-align: center; color: #666;">暂无题库</td>
+                            <td colspan="3" style="text-align: center; color: #666;">暂无题库</td>
                         </tr>
                     {% endif %}
                 </tbody>
@@ -684,6 +689,11 @@ banks_template = """
             <a href="/papers" class="nav-link">📋 试卷管理</a>
             <a href="/banks" class="nav-link active">📚 题库管理</a>
         </div>
+        <div class="module-actions" style="margin-bottom: 20px;">
+            <a href="/import-excel" class="btn btn-success" style="display:inline-block;padding:8px 16px;margin-right:10px;background-color:#28a745;color:white;text-decoration:none;border-radius:4px;">📥 导入题库</a>
+            <a href="{{ url_for('download_template') }}" class="btn" style="display:inline-block;padding:8px 16px;margin-right:10px;background-color:#007bff;color:white;text-decoration:none;border-radius:4px;">📋 下载题库模板</a>
+            <a href="{{ url_for('handle_export_excel') }}" class="btn btn-success" style="display:inline-block;padding:8px 16px;margin-right:10px;background-color:#28a745;color:white;text-decoration:none;border-radius:4px;">📤 导出题库</a>
+        </div>
         <h2>新增题库</h2>
         <form method="post" action="{{ url_for('manage_banks') }}">
             <input type="text" name="bank_name" required placeholder="输入新题库名称">
@@ -703,16 +713,17 @@ banks_template = """
             <table>
                 <tr>
                     <th>题库名称</th>
-                    <th>创建时间</th>
+                    <th>题目数量</th>
                     <th>操作</th>
                 </tr>
                 {% for bank in banks %}
                 <tr>
-                    <td><a href="{{ url_for('manage_bank_questions', bank_id=bank.id) }}">{{ bank.name }}</a></td>
-                    <td>{{ bank.created_at.strftime('%Y-%m-%d %H:%M') if bank.created_at }}</td>
+                    <td><a href="{{ url_for('manage_bank_questions', bank_id=bank['id']) }}">{{ bank['name'] }}</a></td>
+                    <td>{{ bank['question_count'] }}</td>
                     <td>
-                        <a href="{{ url_for('manage_bank_questions', bank_id=bank.id) }}" class="view-btn" style="display:inline-block;margin-right:5px;">📝 管理试题</a>
-                        <form method="post" action="{{ url_for('delete_bank', bank_id=bank.id) }}" style="display:inline;margin:0;" onsubmit="return confirm('确定要删除该题库吗？此操作会同时删除该题库下所有题目！');">
+                        <a href="{{ url_for('manage_bank_questions', bank_id=bank['id']) }}" class="view-btn" style="display:inline-block;margin-right:5px;">📝 管理试题</a>
+                        <form method="post" action="{{ url_for('delete_bank', bank_id=bank['id']) }}" style="display:inline;margin:0;" onsubmit="return confirm('确定要删除该题库吗？此操作会同时删除该题库下所有题目！');">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
                             <button type="submit" class="delete-btn">🗑️ 删除</button>
                         </form>
                     </td>
@@ -722,6 +733,361 @@ banks_template = """
         {% else %}
             <p>暂无题库。</p>
         {% endif %}
+    </div>
+</body>
+</html>
+"""
+
+# 题库试题管理模板
+bank_questions_template = """
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>{{ bank.name }} - 试题管理</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            margin: 0;
+            padding: 20px;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+        }
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            background: white;
+            border-radius: 15px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.2);
+            padding: 30px;
+        }
+        h1, h2 {
+            color: #333;
+            margin-bottom: 20px;
+        }
+        a {
+            color: #007bff;
+            text-decoration: none;
+        }
+        a:hover {
+            text-decoration: underline;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 20px;
+        }
+        th, td {
+            padding: 12px;
+            text-align: left;
+            border: 1px solid #ddd;
+        }
+        th {
+            background-color: #f8f9fa;
+        }
+        tr:hover {
+            background-color: #f5f5f5;
+        }
+        .messages {
+            margin-bottom: 20px;
+        }
+        .messages li {
+            padding: 10px;
+            margin-bottom: 10px;
+            border-radius: 4px;
+            list-style: none;
+        }
+        .success {
+            background-color: #d4edda;
+            color: #155724;
+            border: 1px solid #c3e6cb;
+        }
+        .error {
+            background-color: #f8d7da;
+            color: #721c24;
+            border: 1px solid #f5c6cb;
+        }
+        .warning {
+            background-color: #fff3cd;
+            color: #856404;
+            border: 1px solid #ffeeba;
+        }
+        .nav-tabs {
+            display: flex;
+            justify-content: center;
+            margin-bottom: 30px;
+            border-bottom: 1px solid #dee2e6;
+        }
+        .nav-tabs .nav-item {
+            margin-bottom: -1px;
+        }
+        .nav-tabs .nav-link {
+            border: 1px solid transparent;
+            border-top-left-radius: 0.25rem;
+            border-top-right-radius: 0.25rem;
+            padding: 0.5rem 1rem;
+            margin-right: 5px;
+            color: #495057;
+            text-decoration: none;
+            font-weight: 500;
+        }
+        .nav-tabs .nav-link:hover {
+            border-color: #e9ecef #e9ecef #dee2e6;
+        }
+        .nav-tabs .nav-link.active {
+            color: #007bff;
+            background-color: #fff;
+            border-color: #dee2e6 #dee2e6 #fff;
+        }
+        .btn {
+            padding: 8px 16px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            text-decoration: none;
+            display: inline-block;
+            margin-right: 5px;
+        }
+        .btn-primary {
+            background-color: #007bff;
+            color: white;
+        }
+        .btn-danger {
+            background-color: #dc3545;
+            color: white;
+        }
+        .btn-outline-primary {
+            background-color: transparent;
+            border: 1px solid #007bff;
+            color: #007bff;
+            text-decoration: none;
+            display: inline-block;
+            margin: 0 2px;
+        }
+        .btn-outline-primary:hover {
+            background-color: #007bff;
+            color: white;
+        }
+        .pagination {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            margin-top: 20px;
+            flex-wrap: wrap;
+        }
+        .pagination-info {
+            font-size: 14px;
+            color: #666;
+            margin-bottom: 15px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>{{ bank.name }} - 试题管理</h1>
+        <div class="nav-tabs">
+            <a href="{{ url_for('index') }}" class="nav-link">🏠 首页</a>
+            <a href="/papers" class="nav-link">📋 试卷管理</a>
+            <a href="/banks" class="nav-link">📚 题库管理</a>
+        </div>
+        
+        {% with messages = get_flashed_messages(with_categories=true) %}
+            {% if messages %}
+                <ul class="messages">
+                    {% for category, message in messages %}
+                        <li class="{{ category }}">{{ message|safe }}</li>
+                    {% endfor %}
+                </ul>
+            {% endif %}
+        {% endwith %}
+        
+        <p><a href="{{ url_for('manage_banks') }}" class="btn btn-primary">← 返回题库列表</a></p>
+        
+        <h2>试题列表 (共 {{ pagination.total }} 道题目)</h2>
+        {% if questions %}
+            <div class="pagination-info" style="margin-bottom: 15px; color: #666;">
+                显示第 {{ (pagination.page - 1) * pagination.per_page + 1 }} - {{ (pagination.page - 1) * pagination.per_page + questions|length }} 条，共 {{ pagination.total }} 条记录
+            </div>
+            <table>
+                <tr>
+                    <th>题目ID</th>
+                    <th>题型</th>
+                    <th>题干</th>
+                    <th>正确答案</th>
+                    <th>操作</th>
+                </tr>
+                {% for question in questions %}
+                <tr>
+                    <td>{{ question.id }}</td>
+                    <td>{{ question.question_type_code }}</td>
+                <td>{{ question.question_stem[:100] }}{% if question.question_stem|length > 100 %}...{% endif %}</td>
+                <td>{{ question.correct_answer }}</td>
+                    <td>
+                        <a href="{{ url_for('view_question', bank_id=bank.id, question_id=question.id) }}" class="btn btn-primary">查看详情</a>
+                    </td>
+                </tr>
+                {% endfor %}
+            </table>
+            
+            <!-- 分页导航 -->
+            {% if pagination.total_pages > 1 %}
+            <div class="pagination" style="margin-top: 20px; text-align: center;">
+                {% if pagination.has_prev %}
+                    <a href="{{ url_for('manage_bank_questions', bank_id=bank.id, page=1) }}" class="btn btn-outline-primary">首页</a>
+                    <a href="{{ url_for('manage_bank_questions', bank_id=bank.id, page=pagination.prev_num) }}" class="btn btn-outline-primary">上一页</a>
+                {% endif %}
+                
+                {% for page_num in range(1, pagination.total_pages + 1) %}
+                    {% if page_num == pagination.page %}
+                        <span class="btn btn-primary" style="margin: 0 2px;">{{ page_num }}</span>
+                    {% elif page_num <= pagination.page + 2 and page_num >= pagination.page - 2 %}
+                        <a href="{{ url_for('manage_bank_questions', bank_id=bank.id, page=page_num) }}" class="btn btn-outline-primary" style="margin: 0 2px;">{{ page_num }}</a>
+                    {% elif page_num == 1 or page_num == pagination.total_pages %}
+                        <a href="{{ url_for('manage_bank_questions', bank_id=bank.id, page=page_num) }}" class="btn btn-outline-primary" style="margin: 0 2px;">{{ page_num }}</a>
+                    {% elif page_num == pagination.page - 3 or page_num == pagination.page + 3 %}
+                        <span style="margin: 0 5px;">...</span>
+                    {% endif %}
+                {% endfor %}
+                
+                {% if pagination.has_next %}
+                    <a href="{{ url_for('manage_bank_questions', bank_id=bank.id, page=pagination.next_num) }}" class="btn btn-outline-primary">下一页</a>
+                    <a href="{{ url_for('manage_bank_questions', bank_id=bank.id, page=pagination.total_pages) }}" class="btn btn-outline-primary">末页</a>
+                {% endif %}
+            </div>
+            {% endif %}
+        {% else %}
+            <p>该题库暂无试题。</p>
+        {% endif %}
+    </div>
+</body>
+</html>
+"""
+
+# 试题详情模板
+question_detail_template = """
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>试题详情 - {{ question.id }}</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            margin: 0;
+            padding: 20px;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+        }
+        .container {
+            max-width: 800px;
+            margin: 0 auto;
+            background: white;
+            border-radius: 15px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.2);
+            padding: 30px;
+        }
+        h1, h2 {
+            color: #333;
+            margin-bottom: 20px;
+        }
+        a {
+            color: #007bff;
+            text-decoration: none;
+        }
+        a:hover {
+            text-decoration: underline;
+        }
+        .question-info {
+            background-color: #f8f9fa;
+            padding: 20px;
+            border-radius: 8px;
+            margin-bottom: 20px;
+        }
+        .question-info p {
+            margin: 10px 0;
+        }
+        .question-info strong {
+            color: #495057;
+        }
+        .btn {
+            padding: 8px 16px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            text-decoration: none;
+            display: inline-block;
+            margin-right: 5px;
+        }
+        .btn-primary {
+            background-color: #007bff;
+            color: white;
+        }
+        .nav-tabs {
+            display: flex;
+            justify-content: center;
+            margin-bottom: 30px;
+            border-bottom: 1px solid #dee2e6;
+        }
+        .nav-tabs .nav-link {
+            border: 1px solid transparent;
+            border-top-left-radius: 0.25rem;
+            border-top-right-radius: 0.25rem;
+            padding: 0.5rem 1rem;
+            margin-right: 5px;
+            color: #495057;
+            text-decoration: none;
+            font-weight: 500;
+        }
+        .nav-tabs .nav-link:hover {
+            border-color: #e9ecef #e9ecef #dee2e6;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>试题详情</h1>
+        <div class="nav-tabs">
+            <a href="{{ url_for('index') }}" class="nav-link">🏠 首页</a>
+            <a href="/papers" class="nav-link">📋 试卷管理</a>
+            <a href="/banks" class="nav-link">📚 题库管理</a>
+        </div>
+        
+        <p>
+            <a href="{{ url_for('manage_banks') }}" class="btn btn-primary">← 返回题库列表</a>
+            <a href="{{ url_for('manage_bank_questions', bank_id=bank.id) }}" class="btn btn-primary">← 返回 {{ bank.name }}</a>
+        </p>
+        
+        <div class="question-info">
+            <h2>{{ question.id }}</h2>
+            <p><strong>题库：</strong>{{ bank.name }}</p>
+            <p><strong>题型代码：</strong>{{ question.question_type_code }}</p>
+            <p><strong>题干：</strong>{{ question.question_stem }}</p>
+            {% if question.option_a %}
+                <p><strong>选项A：</strong>{{ question.option_a }}</p>
+            {% endif %}
+            {% if question.option_b %}
+                <p><strong>选项B：</strong>{{ question.option_b }}</p>
+            {% endif %}
+            {% if question.option_c %}
+                <p><strong>选项C：</strong>{{ question.option_c }}</p>
+            {% endif %}
+            {% if question.option_d %}
+                <p><strong>选项D：</strong>{{ question.option_d }}</p>
+            {% endif %}
+            {% if question.option_e %}
+                <p><strong>选项E：</strong>{{ question.option_e }}</p>
+            {% endif %}
+            <p><strong>正确答案：</strong>{{ question.correct_answer }}</p>
+            {% if question.analysis %}
+                <p><strong>解析：</strong>{{ question.analysis }}</p>
+            {% endif %}
+            {% if question.difficulty_code %}
+                <p><strong>难度代码：</strong>{{ question.difficulty_code }}</p>
+            {% endif %}
+            {% if question.image_location %}
+                <p><strong>图片信息：</strong>{{ question.image_location }}</p>
+            {% endif %}
+        </div>
     </div>
 </body>
 </html>
@@ -739,7 +1105,7 @@ def index():
         
         # 获取题库列表及其统计信息
         banks = []
-        for bank in db.query(QuestionBank).order_by(QuestionBank.created_at.desc()).all():
+        for bank in db.query(QuestionBank).order_by(QuestionBank.name).all():
             # 获取该题库的题目数量
             question_count = db.query(Question).filter(Question.question_bank_id == bank.id).count()
             
@@ -752,7 +1118,6 @@ def index():
             banks.append({
                 'id': bank.id,
                 'name': bank.name,
-                'created_at': bank.created_at,
                 'question_count': question_count,
                 'question_types': question_types
             })
@@ -886,8 +1251,9 @@ def download_error_report(filename):
     try:
         # 安全地构建文件路径
         safe_filename = secure_filename(filename)
-        # 假设 UPLOAD_FOLDER 是错误报告存储的地方
-        return send_from_directory(app.config['UPLOAD_FOLDER'], safe_filename, as_attachment=True)
+        # 错误报告存储在error_reports目录
+        error_reports_dir = os.path.join(os.getcwd(), 'error_reports')
+        return send_from_directory(error_reports_dir, safe_filename, as_attachment=True)
     except FileNotFoundError:
         flash("错误报告文件未找到。", "error")
         return redirect(url_for('index'))
@@ -904,7 +1270,7 @@ def papers():
     
     try:
         db_session = get_db()
-        papers_list = db_session.query(Paper).order_by(Paper.created_at.desc()).all()
+        papers_list = db_session.query(Paper).order_by(Paper.name).all()
     except Exception as e:
         flash(f"获取试卷列表失败: {e}", "error")
     finally:
@@ -1013,7 +1379,7 @@ def view_paper(paper_id):
         stats=stats
     )
 
-@app.route('/paper/<paper_id>/level3-code-stats')
+@app.route('/paper/<paper_id>/level3_code_stats')
 def paper_level3_code_stats(paper_id):
     """显示试卷的三级代码统计信息"""
     db_session = None
@@ -1037,13 +1403,125 @@ def paper_level3_code_stats(paper_id):
     finally:
         close_db(db_session)
     
-    # 将统计数据转换为表格格式
+    # 尝试从最近的组卷规则文件中读取知识点分布配置
+    knowledge_distribution = {}
+    try:
+        import pandas as pd
+        import glob
+        # 查找最近的组卷规则文件（包括uploads和templates文件夹），排除临时文件
+        rule_files = [f for f in glob.glob('uploads/*.xlsx') + glob.glob('templates/*.xlsx') if not os.path.basename(f).startswith('~$')]
+        if rule_files:
+            # 优先选择组卷规则模板文件
+            template_file = None
+            for f in rule_files:
+                if '组卷规则模板.xlsx' in f:
+                    template_file = f
+                    break
+            latest_file = template_file if template_file else max(rule_files, key=os.path.getctime)
+            try:
+                df2 = pd.read_excel(latest_file, sheet_name='知识点分布', dtype=str, engine='openpyxl')
+                # 处理列名
+                df2.columns = [col.split('\n')[0].strip().replace(' ', '').replace('　', '') if isinstance(col, str) and '\n' in col else str(col).strip().replace(' ', '').replace('　', '') for col in df2.columns]
+                
+                # 标准化列名
+                header_map = {
+                    '1级代码': ['1级代码', '一级代码', '1级 代码'],
+                    '1级比重(%)': ['1级比重(%)', '一级比重(%)', '1级比重%', '一级比重%'],
+                    '2级代码': ['2级代码', '二级代码', '2级 代码'],
+                    '2级比重(%)': ['2级比重(%)', '二级比重(%)', '2级比重%', '二级比重%'],
+                    '3级代码': ['3级代码', '三级代码', '3级 代码'],
+                    '3级比重(%)': ['3级比重(%)', '三级比重(%)', '3级比重%', '三级比重%'],
+                }
+                
+                new_columns = {}
+                for std_col, aliases in header_map.items():
+                    for col in df2.columns:
+                        if col in aliases:
+                            new_columns[col] = std_col
+                df2 = df2.rename(columns=new_columns)
+                
+                if not df2.empty:
+                    for _, row in df2.iterrows():
+                        if row.isnull().all():
+                            continue
+                        
+                        # 安全地获取各级代码，处理nan值
+                        try:
+                            l3_code_raw = str(row.get('3级代码', '')).strip()
+                            l3r = row.get('3级比重(%)', 0)
+                            
+                            # 跳过表头行
+                            if l3_code_raw in ['Level 3 Code', '3级代码', 'Level3Code']:
+                                continue
+                            
+                            # 检查三级代码和比重的有效性
+                            if (l3_code_raw and l3_code_raw != 'nan' and l3_code_raw != '' and
+                                l3r and not pd.isna(l3r)):
+                                
+                                try:
+                                    l3r_float = float(l3r)
+                                    if l3r_float > 0:
+                                        # 如果三级代码已经是完整格式（如'A-A-A'），直接使用
+                                        # 如果不是，则需要从其他列构建
+                                        if '-' in l3_code_raw and len(l3_code_raw.split('-')) == 3:
+                                            # 已经是完整的三级代码格式
+                                            full_l3_code = l3_code_raw
+                                        else:
+                                            # 尝试从各级代码列构建
+                                            l1 = str(row.get('1级代码', '')).strip()
+                                            l2 = str(row.get('2级代码', '')).strip()
+                                            l3 = l3_code_raw
+                                            
+                                            if (l1 and l1 != 'nan' and l1 != '' and
+                                                l2 and l2 != 'nan' and l2 != '' and
+                                                l3 and l3 != 'nan' and l3 != ''):
+                                                full_l3_code = f"{l1}-{l2}-{l3}"
+                                            else:
+                                                continue
+                                        
+                                        knowledge_distribution[full_l3_code] = l3r_float
+                                except (ValueError, TypeError):
+                                    # 跳过无法转换为数字的比重值
+                                    continue
+                        except (ValueError, TypeError) as e:
+                            # 跳过无效数据行
+                            continue
+            except Exception as e:
+                print(f"读取组卷规则文件失败: {e}")
+    except Exception as e:
+        print(f"查找组卷规则文件失败: {e}")
+    
+    # 只构建第三级代码的统计数据
     stats_table = []
-    for code, proportion in sorted(level3_stats.items()):
-        stats_table.append({
-            "code": code,
-            "proportion": proportion
-        })
+    
+    # 定义固定的层级结构
+    level1_codes = ['A', 'B', 'C', 'D']
+    level2_codes = ['A', 'B', 'C', 'D']
+    level3_codes = ['A', 'B', 'C', 'D', 'E', 'F']
+    
+    # 计算总题目数
+    total_questions = sum(level3_stats.values()) if level3_stats else 1
+    
+    # 只处理第三级代码
+    for l1_code in level1_codes:
+        for l2_code in level2_codes:
+            for l3_code in level3_codes:
+                # 构建完整的三级代码
+                full_l3_code = f"{l1_code}-{l2_code}-{l3_code}"
+                
+                # 获取实际统计和需求数据
+                l3_actual_count = level3_stats.get(full_l3_code, 0)
+                l3_actual_proportion = round((l3_actual_count / total_questions) * 100, 1) if total_questions > 0 else 0
+                l3_required_proportion = knowledge_distribution.get(full_l3_code, 0)
+                
+                # 只有当有实际数据或需求数据时才添加
+                if l3_actual_count > 0 or l3_required_proportion > 0:
+                    stats_table.append({
+                        "code": full_l3_code,
+                        "actual_proportion": l3_actual_proportion,
+                        "required_proportion": l3_required_proportion,
+                        "has_requirement": l3_required_proportion > 0
+                    })
     
     return render_template_string(
         """
@@ -1158,6 +1636,29 @@ def paper_level3_code_stats(paper_id):
                 tr:hover {
                     background: #e9ecef;
                 }
+                .requirement-row {
+                    background-color: #f8f9fa;
+                }
+                .requirement-cell {
+                    background-color: #e3f2fd;
+                    font-weight: 600;
+                    color: #1976d2;
+                }
+                .positive-diff {
+                    background-color: #e8f5e8;
+                    color: #2e7d32;
+                    font-weight: 600;
+                }
+                .negative-diff {
+                    background-color: #ffebee;
+                    color: #c62828;
+                    font-weight: 600;
+                }
+                .zero-diff {
+                    background-color: #f3e5f5;
+                    color: #7b1fa2;
+                    font-weight: 600;
+                }
             </style>
         </head>
         <body>
@@ -1177,6 +1678,16 @@ def paper_level3_code_stats(paper_id):
                     <h2>试卷三级代码统计 - {{ paper.name }}</h2>
                     <p>此页面显示试卷中题目的三级代码分布情况，可用于与组卷模板进行比对。</p>
                     
+                    <div class="alert alert-info" style="background: #e3f2fd; border: 1px solid #bbdefb; padding: 15px; border-radius: 8px; margin-bottom: 20px;">
+                        <h4 style="margin: 0 0 10px 0; color: #1976d2;">📊 颜色说明</h4>
+                        <ul style="margin: 0; padding-left: 20px;">
+                            <li><span style="background: #e3f2fd; color: #1976d2; padding: 2px 6px; border-radius: 3px; font-weight: 600;">蓝色背景</span>：组题需求的三级代码值</li>
+                            <li><span style="background: #e8f5e8; color: #2e7d32; padding: 2px 6px; border-radius: 3px; font-weight: 600;">绿色</span>：实际比重高于需求比重</li>
+                            <li><span style="background: #ffebee; color: #c62828; padding: 2px 6px; border-radius: 3px; font-weight: 600;">红色</span>：实际比重低于需求比重</li>
+                            <li><span style="background: #f3e5f5; color: #7b1fa2; padding: 2px 6px; border-radius: 3px; font-weight: 600;">紫色</span>：实际比重等于需求比重</li>
+                        </ul>
+                    </div>
+                    
                     <div class="card">
                         <div class="card-header">
                             <h3 style="margin: 0;">三级代码分布</h3>
@@ -1188,14 +1699,30 @@ def paper_level3_code_stats(paper_id):
                                     <thead>
                                         <tr>
                                             <th>3级代码<br>Level 3 Code</th>
-                                            <th>3级比重(%)<br>Level 3 Proportion (%)</th>
+                                            <th>实际比重(%)<br>Actual Proportion (%)</th>
+                                            <th>组题需求(%)<br>Required Proportion (%)</th>
+                                            <th>差异<br>Difference</th>
                                         </tr>
                                     </thead>
                                     <tbody>
                                         {% for item in stats_table %}
-                                        <tr>
+                                        <tr {% if item.has_requirement %}class="requirement-row"{% endif %}>
                                             <td>{{ item.code }}</td>
-                                            <td>{{ item.proportion }}</td>
+                                            <td>{{ item.actual_proportion }}</td>
+                                            <td {% if item.has_requirement %}class="requirement-cell"{% endif %}>
+                                                {% if item.required_proportion > 0 %}
+                                                    {{ item.required_proportion }}
+                                                {% else %}
+                                                    0
+                                                {% endif %}
+                                            </td>
+                                            <td class="{% if item.required_proportion > 0 %}{% if item.actual_proportion > item.required_proportion %}positive-diff{% elif item.actual_proportion < item.required_proportion %}negative-diff{% else %}zero-diff{% endif %}{% endif %}">
+                                                {% if item.required_proportion > 0 %}
+                                                    {{ "%.1f"|format(item.actual_proportion - item.required_proportion) }}
+                                                {% else %}
+                                                    -
+                                                {% endif %}
+                                            </td>
                                         </tr>
                                         {% endfor %}
                                     </tbody>
@@ -1331,7 +1858,7 @@ def upload_paper_rule():
         if num_sets > 10:
             num_sets = 10
             
-        # 获取题目三级代码重复率限制参数
+        # 获取试题ID重复率限制参数
         repeat_rate_limit = float(request.form.get('repeat_rate_limit', 0.09))
         if repeat_rate_limit < 0:
             repeat_rate_limit = 0
@@ -1340,16 +1867,16 @@ def upload_paper_rule():
         
         try:
             # 解析Sheet1（题型分布）- 适应新的中英文双行表头格式
-            # 读取Excel时跳过第一行，使用第二行数据作为列名
-            df1 = pd.read_excel(filepath, sheet_name='题型分布', header=[0, 1])
+            # 读取Excel时使用前两行作为多级表头（第一行中文，第二行英文）
+            df1 = pd.read_excel(filepath, sheet_name='题型分布', header=[0, 1], engine='openpyxl')
             
             # 处理多级表头，只使用中文部分作为列名，并去除换行符
             df1.columns = [col[0].split("\n")[0].strip().replace(" ", "").replace("　", "") if isinstance(col[0], str) and "\n" in col[0] else col[0].strip().replace(" ", "").replace("　", "") for col in df1.columns]
 
             # 定义标准列名和可能的别名
             column_aliases = {
-                "题库名称": ["题库名称", "题库名称Bank Name", "Bank Name", "题库代码", "题库代码/Bank Code"],
-                "题型": ["题型", "题型Question Type", "Question Type", "题型代码", "题型代码/Question Type Code"],
+                "题库名称": ["题库名称", "题库名称Question Bank Name", "Question Bank Name", "题库代码", "题库代码/Bank Code"],
+                "题型": ["题型", "题型Question Type Code", "Question Type Code", "题型代码", "题型代码/Question Type", "题型\nQuestion Type", "题型代码\nQuestion Type Code"],
                 "题量": ["题量", "题量Question Count", "Question Count", "题目数量", "题目数量/Question Count"],
                 "分值": ["分值", "分值Score Value", "Score Value", "分数", "分数/Score"]
             }
@@ -1386,30 +1913,20 @@ def upload_paper_rule():
                     'score_per_question': float(row['分值'])
                 })
 
-            # 解析Sheet2（知识点分布）- 适应新的中英文双行表头格式
-            df2 = pd.read_excel(filepath, sheet_name='知识点分布', dtype=str, header=[0, 1])
+            # 解析Sheet2（知识点分布）- 使用header=1跳过第一行标题
+            df2 = pd.read_excel(filepath, sheet_name='知识点分布', dtype=str, header=1, engine='openpyxl')
             
-            # 处理多级表头，只使用中文部分作为列名，并去除换行符
-            df2.columns = [col[0].split('\n')[0].strip().replace(' ', '').replace('　', '') if isinstance(col[0], str) and '\n' in col[0] else col[0].strip().replace(' ', '').replace('　', '') for col in df2.columns]
-            
-            # 标准化列名
-            standard_columns = ['1级代码', '1级比重(%)', '2级代码', '2级比重(%)', '3级代码', '3级比重(%)']
-            header_map = {
-                '1级代码': ['1级代码', '一级代码', '1级 代码'],
-                '1级比重(%)': ['1级比重(%)', '一级比重(%)', '1级比重%', '一级比重%'],
-                '2级代码': ['2级代码', '二级代码', '2级 代码'],
-                '2级比重(%)': ['2级比重(%)', '二级比重(%)', '2级比重%', '二级比重%'],
-                '3级代码': ['3级代码', '三级代码', '3级 代码'],
-                '3级比重(%)': ['3级比重(%)', '三级比重(%)', '3级比重%', '三级比重%'],
+            # 标准化列名映射（英文列名到中文标准列名）
+            column_mapping = {
+                'Level 1 Code': '1级代码',
+                'Level 1 Proportion (%)': '1级比重(%)',
+                'Level 2 Code': '2级代码', 
+                'Level 2 Proportion (%)': '2级比重(%)',
+                'Level 3 Code': '3级代码',
+                'Level 3 Proportion (%)': '3级比重(%)'
             }
-
-            # 构建新表头映射
-            new_columns = {}
-            for std_col, aliases in header_map.items():
-                for col in df2.columns:
-                    if col in aliases:
-                        new_columns[col] = std_col
-            df2 = df2.rename(columns=new_columns)
+            
+            df2 = df2.rename(columns=column_mapping)
             knowledge_distribution = {}
             if not df2.empty:
                 required_cols_s2 = {'1级代码', '1级比重(%)', '2级代码', '2级比重(%)', '3级代码', '3级比重(%)'}
@@ -1418,20 +1935,42 @@ def upload_paper_rule():
                     flash(f'知识点分布表缺少必需列: {", ".join(missing_cols)}', 'error')
                     return redirect(url_for('upload_paper_rule'))
 
+                # 用于跟踪当前的1级和2级代码
+                current_l1 = None
+                current_l1r = None
+                current_l2 = None
+                current_l2r = None
+                
                 for _, row in df2.iterrows():
                     if row.isnull().all():
                         continue
-                    l1 = str(row['1级代码']).strip()
-                    l1r = float(row['1级比重(%)'])
-                    l2 = str(row['2级代码']).strip()
-                    l2r = float(row['2级比重(%)'])
-                    l3 = str(row['3级代码']).strip()
-                    l3r = float(row['3级比重(%)'])
-                    if l1 not in knowledge_distribution:
-                        knowledge_distribution[l1] = {'ratio': l1r, 'children': {}}
-                    if l2 not in knowledge_distribution[l1]['children']:
-                        knowledge_distribution[l1]['children'][l2] = {'ratio': l2r, 'children': {}}
-                    knowledge_distribution[l1]['children'][l2]['children'][l3] = l3r
+                    
+                    # 更新当前1级代码和比重
+                    if pd.notna(row['1级代码']) and pd.notna(row['1级比重(%)']):
+                        current_l1 = str(row['1级代码']).strip()
+                        try:
+                            current_l1r = float(row['1级比重(%)'])
+                        except (ValueError, TypeError):
+                            continue
+                    
+                    # 更新当前2级代码和比重
+                    if pd.notna(row['2级代码']) and pd.notna(row['2级比重(%)']):
+                        current_l2 = str(row['2级代码']).strip()
+                        try:
+                            current_l2r = float(row['2级比重(%)'])
+                        except (ValueError, TypeError):
+                            continue
+                    
+                    # 处理3级代码（必须有值）- 直接使用Excel中的完整三级代码
+                    if pd.notna(row['3级代码']) and pd.notna(row['3级比重(%)']):
+                        level3_code = str(row['3级代码']).strip()
+                        try:
+                            level3_ratio = float(row['3级比重(%)'])
+                        except (ValueError, TypeError):
+                            continue
+                        
+                        # 直接使用三级代码作为键值，不构建嵌套结构
+                        knowledge_distribution[level3_code] = level3_ratio
             
             # 从表单或Excel获取试卷名称
             paper_name = request.form.get('paper_name')
@@ -1520,9 +2059,9 @@ def upload_paper_rule():
             <input type="number" id="num_sets" name="num_sets" min="1" max="10" value="1" style="width:100px;">
         </div>
         <div class="form-group" style="margin-bottom: 1rem;">
-            <label for="repeat_rate_limit">题目三级代码重复率限制 (0-1之间，默认0.09)</label>
-            <input type="number" id="repeat_rate_limit" name="repeat_rate_limit" min="0" max="1" step="0.01" value="0.09" style="width:100px;">
-            <small style="display:block;color:#666;margin-top:5px;">基于题目ID中的三级代码（第5-7段）计算重复率。设置为0表示不允许重复，设置为1表示允许完全重复</small>
+            <label for="repeat_rate_limit">试题ID重复率限制 (0-1之间，默认0.09)</label>
+             <input type="number" id="repeat_rate_limit" name="repeat_rate_limit" min="0" max="1" step="0.01" value="0.09" style="width:100px;">
+             <small style="display:block;color:#666;margin-top:5px;">基于试题ID计算重复率，确保任意两套试卷之间的题目重复率低于设定阈值。设置为0表示不允许重复，设置为1表示允许完全重复</small>
         </div>
         <div class="form-group">
             <label for="file">上传组卷规则文件</label>
@@ -1792,7 +2331,6 @@ papers_template = """
                         <span>⏱️ 时长: {{ paper.duration }}分钟</span>
                     </div>
                     <div class="paper-stats">
-                        <span>📅 创建: {{ paper.created_at.strftime('%Y-%m-%d %H:%M') if paper.created_at else 'N/A' }}</span>
                         <span>🎯 难度: {{ paper.difficulty_level or '未设置' }}</span>
                     </div>
                     <div class="paper-actions">
@@ -1806,6 +2344,7 @@ papers_template = """
                             <button type="submit" class="btn btn-success btn-sm">📊 Excel导出</button>
                         </form>
                         <form method="POST" action="/paper/{{ paper.id }}/delete" style="display: inline;" onsubmit="return confirm('确定要删除这个试卷吗？')">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                             <button type="submit" class="btn btn-danger btn-sm">🗑️ 删除</button>
                         </form>
                     </div>
@@ -2409,6 +2948,17 @@ view_paper_template = """
                 {% endwith %}
             </div>
             
+            <div class="actions" style="margin-bottom: 20px;">
+                <a href="/paper/{{ paper.id }}/export" class="btn btn-success">📥 导出试卷</a>
+                <a href="/paper/{{ paper.id }}/verification-report" class="btn btn-success">📋 下载校核报告</a>
+                <a href="/paper/{{ paper.id }}/level3_code_stats" class="btn btn-primary">📊 查看三级代码统计</a>
+                <a href="/papers" class="btn btn-primary">📋 返回列表</a>
+                <form method="POST" action="/paper/{{ paper.id }}/delete" style="display: inline;" onsubmit="return confirm('确定要删除这个试卷吗？')">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" class="btn btn-danger">🗑️ 删除试卷</button>
+                </form>
+            </div>
+            
             <div class="paper-info">
                 <div class="paper-title">{{ paper.name }}</div>
                 <div class="paper-meta">
@@ -2424,10 +2974,7 @@ view_paper_template = """
                         <span>🎯 难度:</span>
                         <span>{{ paper.difficulty_level or '未设置' }}</span>
                     </div>
-                    <div class="meta-item">
-                        <span>📅 创建:</span>
-                        <span>{{ paper.created_at.strftime('%Y-%m-%d %H:%M') if paper.created_at else 'N/A' }}</span>
-                    </div>
+
                 </div>
                 {% if paper.description %}
                 <div class="paper-description">{{ paper.description }}</div>
@@ -2462,7 +3009,7 @@ view_paper_template = """
                             <span class="question-number">第{{ pq.question_order }}题</span>
                             <span class="question-score">{{ pq.score }}分</span>
                         </div>
-                        <div class="question-stem">{{ pq.question.stem }}</div>
+                        <div class="question-stem">{{ pq.question.question_stem }}</div>
                         {% if pq.question.option_a or pq.question.option_b or pq.question.option_c or pq.question.option_d or pq.question.option_e %}
                         <div class="question-options">
                             {% if pq.question.option_a %}<div class="option">A. {{ pq.question.option_a }}</div>{% endif %}
@@ -2485,15 +3032,6 @@ view_paper_template = """
                         <p>这个试卷还没有添加任何题目。</p>
                     </div>
                 {% endif %}
-            </div>
-            
-            <div class="actions">
-                <a href="/paper/{{ paper.id }}/export" class="btn btn-success">📥 导出试卷</a>
-                <a href="/paper/{{ paper.id }}/level3-code-stats" class="btn btn-primary">📊 查看三级代码统计</a>
-                <a href="/papers" class="btn btn-primary">📋 返回列表</a>
-                <form method="POST" action="/paper/{{ paper.id }}/delete" style="display: inline;" onsubmit="return confirm('确定要删除这个试卷吗？')">
-                    <button type="submit" class="btn btn-danger">🗑️ 删除试卷</button>
-                </form>
             </div>
         </div>
     </div>
@@ -2750,7 +3288,7 @@ def download_paper_rule_template():
     df1 = pd.DataFrame([
         ['保卫管理员（三级）理论', 'B（单选题）', 10, 2]
     ])
-    df1.columns = ['题库名称\nBank Name', '题型\nQuestion Type', '题量\nQuestion Count', '分值\nScore Value']
+    df1.columns = ['题库名称\nQuestion Bank Name', '题型代码\nQuestion Type Code', '题量\nQuestion Count', '分值\nScore Value']
     # Sheet2: 知识点分布
     df2 = pd.DataFrame([
         ['A', 50, 'B', 60, 'C', 100]
@@ -2761,6 +3299,186 @@ def download_paper_rule_template():
         df2.to_excel(writer, index=False, sheet_name='知识点分布')
     output.seek(0)
     return send_file(output, as_attachment=True, download_name='组卷规则模板.xlsx', mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+
+@app.route('/paper/<paper_id>/verification-report', methods=['GET'])
+def generate_paper_verification_report(paper_id):
+    """生成试卷校核报告，返回与组卷规则模板相同格式的Excel文件"""
+    import pandas as pd
+    from utils import parse_question_id
+    
+    db_session = None
+    try:
+        db_session = get_db()
+        
+        # 获取试卷信息
+        paper = db_session.query(Paper).filter(Paper.id == paper_id).first()
+        if not paper:
+            flash("试卷不存在", "error")
+            return redirect(url_for('papers'))
+        
+        # 获取试卷题目
+        paper_questions = db_session.query(PaperQuestion).filter(
+            PaperQuestion.paper_id == paper_id
+        ).order_by(PaperQuestion.question_order).all()
+        
+        if not paper_questions:
+            flash("试卷中没有题目", "warning")
+            return redirect(url_for('paper_detail', paper_id=paper_id))
+        
+        # 统计题型分布
+        question_type_stats = {}
+        total_score = 0
+        
+        for pq in paper_questions:
+            q = pq.question
+            qtype = q.question_type_code or 'Unknown'
+            score = pq.score or 0
+            
+            if qtype not in question_type_stats:
+                question_type_stats[qtype] = {'count': 0, 'total_score': 0, 'score_per_question': score}
+            
+            question_type_stats[qtype]['count'] += 1
+            question_type_stats[qtype]['total_score'] += score
+            total_score += score
+        
+        # 构建题型分布数据
+        type_distribution_data = []
+        for qtype, stats in question_type_stats.items():
+            # 获取题型名称
+            type_name_map = {
+                'A': 'A（判断题）',
+                'B': 'B（单选题）', 
+                'C': 'C（多选题）',
+                'D': 'D（填空题）',
+                'E': 'E（简答题）',
+                'F': 'F（论述题）',
+                'G': 'G（计算题）',
+                'H': 'H（案例分析题）'
+            }
+            type_display = type_name_map.get(qtype, f'{qtype}（未知题型）')
+            
+            type_distribution_data.append([
+                paper.name,  # 使用试卷名称作为题库名称
+                type_display,
+                stats['count'],
+                stats['score_per_question']
+            ])
+        
+        # 统计三级代码分布
+        level3_code_stats = {}
+        level2_code_stats = {}
+        level1_code_stats = {}
+        total_questions = len(paper_questions)
+        
+        for pq in paper_questions:
+            question = pq.question
+            try:
+                # 解析题目ID，提取层级代码
+                parsed = parse_question_id(question.id)
+                level_codes = parsed.get("level_codes", [])
+                
+                if len(level_codes) >= 3:
+                    l1, l2, l3 = level_codes[0], level_codes[1], level_codes[2]
+                    
+                    # 统计各级代码
+                    if l1 not in level1_code_stats:
+                        level1_code_stats[l1] = 0
+                    level1_code_stats[l1] += 1
+                    
+                    if l2 not in level2_code_stats:
+                        level2_code_stats[l2] = 0
+                    level2_code_stats[l2] += 1
+                    
+                    if l3 not in level3_code_stats:
+                        level3_code_stats[l3] = 0
+                    level3_code_stats[l3] += 1
+                    
+            except Exception as e:
+                print(f"解析题目ID失败: {question.id}, 错误: {e}")
+                continue
+        
+        # 构建知识点分布数据 - 与需求模板格式完全一致
+        knowledge_distribution_data = []
+        
+        # 统计试卷中实际出现的三级代码组合
+        actual_level3_combinations = {}
+        for pq in paper_questions:
+            try:
+                parsed = parse_question_id(pq.question.id)
+                level_codes = parsed.get("level_codes", [])
+                if len(level_codes) >= 3:
+                    l1, l2, l3 = level_codes[0], level_codes[1], level_codes[2]
+                    combination = f"{l1}-{l2}-{l3}"
+                    if combination not in actual_level3_combinations:
+                        actual_level3_combinations[combination] = {
+                            'l1': l1, 'l2': l2, 'l3': l3, 'count': 0
+                        }
+                    actual_level3_combinations[combination]['count'] += 1
+            except:
+                continue
+        
+        # 按照需求模板的格式生成数据：每行包含一个完整的三级代码组合
+        # 格式：1级代码, 1级比重(%), 2级代码, 2级比重(%), 3级代码, 3级比重(%)
+        for combination, data in actual_level3_combinations.items():
+            l1, l2, l3 = data['l1'], data['l2'], data['l3']
+            count = data['count']
+            
+            # 计算各级代码的比重
+            l1_count = sum(1 for pq in paper_questions 
+                          if parse_question_id(pq.question.id).get("level_codes", [])[:1] == [l1])
+            l2_count = sum(1 for pq in paper_questions 
+                          if parse_question_id(pq.question.id).get("level_codes", [])[:2] == [l1, l2])
+            l3_count = count
+            
+            l1_proportion = round((l1_count / total_questions) * 100, 1) if total_questions > 0 else 0
+            l2_proportion = round((l2_count / total_questions) * 100, 1) if total_questions > 0 else 0
+            l3_proportion = round((l3_count / total_questions) * 100, 1) if total_questions > 0 else 0
+            
+            knowledge_distribution_data.append([
+                l1, l1_proportion, l2, l2_proportion, l3, l3_proportion
+            ])
+        
+        # 如果没有数据，添加一行示例数据以保持格式一致
+        if not knowledge_distribution_data:
+            knowledge_distribution_data.append([
+                'A', 0.0, 'A', 0.0, 'A', 0.0
+            ])
+        
+        # 创建Excel文件
+        output = BytesIO()
+        
+        # 创建题型分布DataFrame
+        df1 = pd.DataFrame(type_distribution_data)
+        df1.columns = ['题库名称\nQuestion Bank Name', '题型代码\nQuestion Type Code', '题量\nQuestion Count', '分值\nScore Value']
+        
+        # 创建知识点分布DataFrame
+        df2 = pd.DataFrame(knowledge_distribution_data)
+        df2.columns = ['1级代码\nLevel 1 Code', '1级比重(%)\nLevel 1 Weight(%)', 
+                      '2级代码\nLevel 2 Code', '2级比重(%)\nLevel 2 Weight(%)', 
+                      '3级代码\nLevel 3 Code', '3级比重(%)\nLevel 3 Weight(%)']
+        
+        # 写入Excel文件
+        with pd.ExcelWriter(output, engine='openpyxl') as writer:
+            df1.to_excel(writer, index=False, sheet_name='题型分布')
+            df2.to_excel(writer, index=False, sheet_name='知识点分布')
+        
+        output.seek(0)
+        
+        # 生成文件名
+        filename = f'{paper.name}_校核报告.xlsx'
+        
+        return send_file(
+            output, 
+            as_attachment=True, 
+            download_name=filename, 
+            mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        )
+        
+    except Exception as e:
+        flash(f"生成校核报告失败: {e}", "error")
+        return redirect(url_for('paper_detail', paper_id=paper_id))
+    finally:
+        close_db(db_session)
 
 @app.route('/paper/<paper_id>/export_excel', methods=['GET', 'POST'])
 def export_paper_excel(paper_id):
@@ -2779,23 +3497,23 @@ def export_paper_excel(paper_id):
         for pq in paper_questions:
             q = pq.question
             data.append({
-                '题库名称\nBank Name': q.question_bank.name if q.question_bank else '',
+                '题库名称\nQuestion Bank Name': q.question_bank.name if q.question_bank else '',
                 '试题ID\nQuestion ID': q.id,
                 '序号\nSerial Number': str(pq.question_order) if pq.question_order else '',
-                '认定点代码\nCertification Point Code': '',
+                '认定点代码\nIdentification Point Code': '',
                 '题型代码\nQuestion Type Code': q.question_type_code,
                 '题号\nQuestion Number': '',
-                '试题（题干）\nQuestion (Stem)': q.stem,
-                '试题（选项A）\nQuestion (Option A)': q.option_a,
-                '试题（选项B）\nQuestion (Option B)': q.option_b,
-                '试题（选项C）\nQuestion (Option C)': q.option_c,
-                '试题（选项D）\nQuestion (Option D)': q.option_d,
-                '试题（选项E）\nQuestion (Option E)': q.option_e,
-                '【图】及位置\nImage and Position': q.image_info,
+                '试题（题干）\nQuestion (Stem)': q.question_stem,
+                '试题（选项 A）\nQuestion (Option A)': q.option_a,
+                '试题（选项 B）\nQuestion (Option B)': q.option_b,
+                '试题（选项 C）\nQuestion (Option C)': q.option_c,
+                '试题（选项 D）\nQuestion (Option D)': q.option_d,
+                '试题（选项 E）\nQuestion (Option E)': q.option_e,
+                '【图】及位置\nImage and Position': q.image_location,
                 '正确答案\nCorrect Answer': q.correct_answer,
                 '难度代码\nDifficulty Code': q.difficulty_code,
                 '一致性代码\nConsistency Code': q.consistency_code,
-                '解析\nAnalysis': q.analysis,
+                '解析\nExplanation': q.analysis,
                 '分值\nScore Value': pq.score
             })
         df = pd.DataFrame(data)
@@ -2870,7 +3588,7 @@ def import_paper():
                 # 读取Excel文件
                 import pandas as pd
                 try:
-                    df = pd.read_excel(filepath, dtype=str)
+                    df = pd.read_excel(filepath, dtype=str, engine='openpyxl')
                     df = df.fillna('')
                     
                     # 标准化列名
@@ -2887,7 +3605,7 @@ def import_paper():
                     # 导入题目
                     question_count = 0
                     for idx, row in df.iterrows():
-                        question_id = row.get('ID\nID', '')
+                        question_id = row.get('试题ID\nQuestion ID', '')
                         if not question_id:
                             continue
                         
@@ -2895,7 +3613,7 @@ def import_paper():
                         question = db_session.query(Question).filter(Question.id == question_id).first()
                         if not question:
                             # 如果题目不存在，创建新题目
-                            bank_name = row.get('题库名称\nBank Name', '导入试卷题库')
+                            bank_name = row.get('题库名称\nQuestion Bank Name', '导入试卷题库')
                             # 查找或创建题库
                             bank = db_session.query(QuestionBank).filter(QuestionBank.name == bank_name).first()
                             if not bank:
@@ -2907,7 +3625,7 @@ def import_paper():
                             question = Question(
                                 id=question_id,
                                 question_bank_id=bank.id,
-                                question_type_code=row.get('题型代码\nQuestion Type', ''),
+                                question_type_code=row.get('题型代码\nQuestion Type Code', ''),
                                 stem=row.get('试题（题干）\nQuestion Stem', ''),
                                 option_a=row.get('试题（选项A）\nOption A', ''),
                                 option_b=row.get('试题（选项B）\nOption B', ''),
@@ -3147,23 +3865,23 @@ def export_papers_excel():
             for pq in paper_questions:
                 q = pq.question
                 data.append({
-                    '题库名称\nBank Name': q.question_bank.name if q.question_bank else '',
+                    '题库名称\nQuestion Bank Name': q.question_bank.name if q.question_bank else '',
                     '试题ID\nQuestion ID': q.id,
                     '序号\nSerial Number': str(pq.question_order) if pq.question_order else '',
-                    '认定点代码\nCertification Point Code': '',
+                    '认定点代码\nIdentification Point Code': '',
                     '题型代码\nQuestion Type Code': q.question_type_code,
                     '题号\nQuestion Number': '',
-                    '试题（题干）\nQuestion (Stem)': q.stem,
-                    '试题（选项A）\nQuestion (Option A)': q.option_a,
-                    '试题（选项B）\nQuestion (Option B)': q.option_b,
-                    '试题（选项C）\nQuestion (Option C)': q.option_c,
-                    '试题（选项D）\nQuestion (Option D)': q.option_d,
-                    '试题（选项E）\nQuestion (Option E)': q.option_e,
-                    '【图】及位置\nImage and Position': q.image_info,
+                    '试题（题干）\nQuestion (Stem)': q.question_stem,
+                    '试题（选项 A）\nQuestion (Option A)': q.option_a,
+                    '试题（选项 B）\nQuestion (Option B)': q.option_b,
+                    '试题（选项 C）\nQuestion (Option C)': q.option_c,
+                    '试题（选项 D）\nQuestion (Option D)': q.option_d,
+                    '试题（选项 E）\nQuestion (Option E)': q.option_e,
+                    '【图】及位置\nImage and Position': q.image_location,
                     '正确答案\nCorrect Answer': q.correct_answer,
                     '难度代码\nDifficulty Code': q.difficulty_code,
                     '一致性代码\nConsistency Code': q.consistency_code,
-                    '解析\nAnalysis': q.analysis,
+                    '解析\nExplanation': q.analysis,
                     '分值\nScore Value': pq.score
                 })
             if data:
@@ -3224,8 +3942,20 @@ def manage_banks():
                     db_session.commit()
                     flash(f'题库 "{bank_name}" 创建成功', 'success')
         
-        # 获取所有题库
-        banks = db_session.query(QuestionBank).order_by(QuestionBank.created_at.desc()).all()
+        # 获取题库列表及其统计信息
+        banks = []
+        for bank in db_session.query(QuestionBank).order_by(QuestionBank.name).all():
+            # 获取该题库的题目数量
+            question_count = db_session.query(Question).filter(Question.question_bank_id == bank.id).count()
+            
+            # 构建题库信息字典
+            bank_info = {
+                'id': bank.id,
+                'name': bank.name,
+                'question_count': question_count
+            }
+            banks.append(bank_info)
+        
         return render_template_string(banks_template, banks=banks)
     except Exception as e:
         db_session.rollback()
@@ -3269,7 +3999,7 @@ def manage_bank_questions(bank_id):
             
             if action == 'add':
                 # 添加新试题
-                question_type_code = request.form.get('question_type_code')
+                question_type_code = request.form.get('题型代码')
                 question_type_name = request.form.get('question_type_name')
                 question_content = request.form.get('question_content')
                 question_answer = request.form.get('question_answer')
@@ -3302,7 +4032,7 @@ def manage_bank_questions(bank_id):
                 if not question:
                     flash('试题不存在', 'error')
                 else:
-                    question.question_type_code = request.form.get('question_type_code')
+                    question.question_type_code = request.form.get('题型代码')
                     question.question_type_name = request.form.get('question_type_name')
                     question.question_content = request.form.get('question_content')
                     question.question_answer = request.form.get('question_answer')
@@ -3325,10 +4055,33 @@ def manage_bank_questions(bank_id):
                     db_session.commit()
                     flash('试题删除成功', 'success')
         
-        # 获取该题库下的所有试题
-        questions = db_session.query(Question).filter_by(question_bank_id=bank_id).all()
+        # 分页参数
+        page = request.args.get('page', 1, type=int)
+        per_page = 10  # 每页显示10道题目
         
-        return render_template_string(bank_questions_template, bank=bank, questions=questions)
+        # 获取该题库下的试题总数
+        total_questions = db_session.query(Question).filter_by(question_bank_id=bank_id).count()
+        
+        # 计算分页信息
+        total_pages = (total_questions + per_page - 1) // per_page
+        offset = (page - 1) * per_page
+        
+        # 获取当前页的试题
+        questions = db_session.query(Question).filter_by(question_bank_id=bank_id).offset(offset).limit(per_page).all()
+        
+        # 分页信息
+        pagination = {
+            'page': page,
+            'per_page': per_page,
+            'total': total_questions,
+            'total_pages': total_pages,
+            'has_prev': page > 1,
+            'has_next': page < total_pages,
+            'prev_num': page - 1 if page > 1 else None,
+            'next_num': page + 1 if page < total_pages else None
+        }
+        
+        return render_template_string(bank_questions_template, bank=bank, questions=questions, pagination=pagination)
     except Exception as e:
         db_session.rollback()
         flash(f'操作失败：{e}', 'error')
@@ -3456,3 +4209,6 @@ def handle_export_excel():
         return redirect(url_for('index'))
     finally:
         close_db(db)
+
+if __name__ == '__main__':
+    app.run(debug=False, host='0.0.0.0', port=5000)

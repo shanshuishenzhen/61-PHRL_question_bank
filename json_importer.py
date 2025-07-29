@@ -82,20 +82,5 @@ def import_questions_from_json(json_path, db_session, bank_name="样例题库"):
         print("信息: 没有新的题目需要导入。")
         return 0, 0
 
-if __name__ == '__main__':
-    # 用于直接测试此脚本
-    DATABASE_URL = 'sqlite:///local_dev.db'
-    JSON_FILE_PATH = 'questions_sample.json'
-
-    if not os.path.exists(JSON_FILE_PATH):
-        print(f"测试失败: 请确保 '{JSON_FILE_PATH}' 文件存在于当前目录。")
-    else:
-        engine = create_engine(DATABASE_URL)
-        SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-        db = SessionLocal()
-        
-        print("开始从JSON导入题目...")
-        success_count, fail_count = import_questions_from_json(JSON_FILE_PATH, db)
-        print(f"\n导入完成。成功: {success_count}, 失败/跳过: {fail_count}")
-        
-        db.close() 
+# 此模块用于从JSON文件导入题目数据
+# 可通过其他模块调用 import_questions_from_json 函数

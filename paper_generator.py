@@ -300,7 +300,8 @@ class PaperGenerator:
             question = pq.question
             
             # 章节标题
-            if pq.section_name and pq.section_name != current_section:
+            section_name = str(pq.section_name) if pq.section_name is not None else None
+            if section_name is not None and section_name != current_section:
                 current_section = pq.section_name
                 text += f"\n{current_section}\n"
                 text += "-" * 30 + "\n"
@@ -327,7 +328,7 @@ class PaperGenerator:
     def generate_paper_by_knowledge_distribution(self, paper_name, paper_structure, knowledge_distribution, **kwargs):
         """
         核心组卷逻辑：根据题库、题型、知识点分布生成试卷
-        支持题目三级代码重复率约束
+        支持试题ID重复率约束
         
         Args:
             paper_name: 试卷名称
@@ -338,12 +339,12 @@ class PaperGenerator:
                 - total_score: 试卷总分
                 - duration: 考试时长（分钟）
                 - difficulty_level: 试卷难度等级
-                - repeat_rate_limit: 题目三级代码重复率限制，默认为0.09（9%）
+                - repeat_rate_limit: 试题ID重复率限制，默认为0.09（9%）
                   三级代码是指题目ID中的第5-7段，例如"BWGL-3-LL-B-A-A-A-001-001"中的"A-A-A"
         """
         # 获取重复率限制参数，默认为0.09（9%）
         repeat_rate_limit = kwargs.get('repeat_rate_limit', 0.09)
-        print(f"使用题目重复率限制: {repeat_rate_limit * 100}%")
+        print(f"使用试题ID重复率限制: {repeat_rate_limit * 100}%")
         
         paper = Paper(
             name=paper_name,
@@ -355,9 +356,10 @@ class PaperGenerator:
         self.db_session.add(paper)
         self.db_session.flush()
 
-        # 获取已使用的题目ID和三级代码，用于控制重复率
+        # 获取已使用的题目ID，用于控制重复率
+        # 记录已使用的题目ID和每套试卷的题目ID列表
         used_question_ids = set()
-        level3_code_usage = {}
+        previous_papers_questions = []  # 存储每套已生成试卷的题目ID列表
         
         # 从paper_name中提取套号（如果有）
         paper_set_num = None
@@ -379,31 +381,66 @@ class PaperGenerator:
                     PaperQuestion.paper_id == prev_paper.id
                 ).all()
                 
+                # 收集该试卷的所有题目ID
+                paper_question_ids = []
                 for pq in prev_questions:
                     used_question_ids.add(pq.question_id)
-                    
-                    # 解析题目ID，提取三级代码
-                    try:
-                        from utils import parse_question_id
-                        parsed = parse_question_id(pq.question_id)
-                        level_codes = parsed.get("level_codes", [])
-                        
-                        # 确保有足够的层级代码
-                        if len(level_codes) >= 3:
-                            # 构建三级代码（例如：A-B-C）
-                            level3_code = "-".join(level_codes[:3])
-                            
-                            # 如果三级代码已经使用过，检查重复率
-                            if level3_code in level3_code_usage:
-                                # 计算当前三级代码的使用次数与总试卷数的比率
-                                if paper_set_num and paper_set_num > 1:
-                                    repeat_rate = level3_code_usage[level3_code] / (paper_set_num - 1)
-                                    # 如果重复率超过阈值，跳过该题目
-                                    if repeat_rate > repeat_rate_limit:  # 使用函数开始处获取的重复率限制参数
-                                        continue
-                    except Exception:
-                        # 如果解析失败，继续处理下一个题目
-                        pass
+                    paper_question_ids.append(pq.question_id)
+                
+                # 将该试卷的题目ID列表添加到记录中
+                if paper_question_ids:
+                    previous_papers_questions.append(paper_question_ids)
+            
+            print(f"已生成{len(previous_papers_questions)}套试卷，重复率限制: {repeat_rate_limit * 100}%")
+
+        # 如果有知识点分布要求，先计算整个试卷的三级代码分配
+        global_level3_allocations = {}
+        if knowledge_distribution:
+            total_questions = sum(rule['count'] for rule in paper_structure)
+            total_ratio = sum(knowledge_distribution.values())
+            
+            print(f"\n=== 全局知识点分布计算 ===")
+            print(f"试卷总题目数: {total_questions}道题")
+            print(f"知识点分布: {knowledge_distribution}")
+            print(f"总比重: {total_ratio}")
+            
+            # 精确分配算法：先计算每个三级代码的精确题目数，然后处理余数
+            remaining_count = total_questions
+            
+            # 第一轮：计算每个三级代码的基础分配数量（向下取整）
+            for level3_code, ratio in knowledge_distribution.items():
+                exact_count = total_questions * ratio / total_ratio
+                base_count = int(exact_count)  # 向下取整
+                global_level3_allocations[level3_code] = {
+                    'total_count': base_count,
+                    'exact_count': exact_count,
+                    'remainder': exact_count - base_count,
+                    'allocated_by_type': {},  # 记录每个题型分配的数量
+                    'remaining_to_allocate': base_count  # 剩余待分配数量
+                }
+                remaining_count -= base_count
+            
+            # 第二轮：将剩余的题目按余数大小分配
+            if remaining_count > 0:
+                # 按余数从大到小排序
+                sorted_by_remainder = sorted(
+                    global_level3_allocations.items(),
+                    key=lambda x: x[1]['remainder'],
+                    reverse=True
+                )
+                
+                # 将剩余题目分配给余数最大的几个三级代码
+                for i in range(remaining_count):
+                    if i < len(sorted_by_remainder):
+                        level3_code = sorted_by_remainder[i][0]
+                        global_level3_allocations[level3_code]['total_count'] += 1
+                        global_level3_allocations[level3_code]['remaining_to_allocate'] += 1
+            
+            print(f"\n全局三级代码分配结果:")
+            for level3_code, allocation in global_level3_allocations.items():
+                print(f"  {level3_code}: 总需求{allocation['total_count']}道题 (精确值{allocation['exact_count']:.2f})")
+            
+            print(f"\n全局分配验证: 总分配{sum(a['total_count'] for a in global_level3_allocations.values())}道题, 预期{total_questions}道题")
 
         question_order = 1
         for rule in paper_structure:
@@ -414,7 +451,7 @@ class PaperGenerator:
 
             # 核心修改：通过JOIN和题库名称筛选题目
             base_query = self.db_session.query(Question).join(QuestionBank).filter(
-                QuestionBank.name == bank_name,
+                QuestionBank.name == str(bank_name),
                 Question.question_type_code.startswith(q_type)
             )
             
@@ -423,65 +460,194 @@ class PaperGenerator:
             if len(available_questions) < count:
                 raise ValueError(f"题库 '{bank_name}' 中题型 '{q_type}' 的题目不足。需要 {count} 道，但只有 {len(available_questions)} 道。")
             
-            # 根据重复率约束筛选题目
-            filtered_questions = []
-            for q in available_questions:
-                # 如果题目已经使用过，跳过
-                if q.id in used_question_ids:
-                    continue
-                
-                # 解析题目ID，提取三级代码
-                try:
-                    from utils import parse_question_id
-                    parsed = parse_question_id(q.id)
-                    level_codes = parsed.get("level_codes", [])
+            # 根据知识点分布要求按比重精确分配题目
+            if knowledge_distribution:
+                # 将题目按三级代码分组
+                questions_by_level3 = {}
+                for q in available_questions:
+                    if q.id in used_question_ids:
+                        continue
                     
-                    # 确保有足够的层级代码
-                    if len(level_codes) >= 3:
-                        # 构建三级代码（例如：A-B-C）
-                        level3_code = "-".join(level_codes[:3])
+                    # 检查试题ID重复率约束
+                    if paper_set_num and paper_set_num > 1 and previous_papers_questions:
+                        # 计算当前题目与每套已生成试卷的重复情况
+                        should_skip = False
+                        for prev_paper_questions in previous_papers_questions:
+                            if q.id in prev_paper_questions:
+                                # 如果题目已在某套试卷中使用，跳过
+                                should_skip = True
+                                break
                         
-                        # 如果三级代码已经使用过，检查重复率
-                        if level3_code in level3_code_usage:
-                            # 计算当前三级代码的使用次数与总试卷数的比率
-                            if paper_set_num and paper_set_num > 1:
-                                repeat_rate = level3_code_usage[level3_code] / (paper_set_num - 1)
-                                # 如果重复率超过阈值，跳过该题目
-                                if repeat_rate > repeat_rate_limit:  # 使用函数开始处获取的重复率限制参数
-                                    continue
-                except Exception:
-                    # 如果解析失败，仍然将题目添加到候选集
-                    pass
+                        if should_skip:
+                            continue
+                    
+                    try:
+                        parts = q.id.split('-')
+                        if len(parts) >= 9:
+                            level3_code = f"{parts[4]}-{parts[5]}-{parts[6]}"
+                            
+                            if level3_code not in questions_by_level3:
+                                questions_by_level3[level3_code] = []
+                            questions_by_level3[level3_code].append(q)
+                    except Exception:
+                        continue
                 
-                filtered_questions.append(q)
-            
-            # 如果筛选后的题目数量不足，则从原始题目中随机选择
-            if len(filtered_questions) < count:
-                # 记录日志或警告
-                print(f"警告：题库 '{bank_name}' 中题型 '{q_type}' 的符合重复率约束的题目不足。需要 {count} 道，但只有 {len(filtered_questions)} 道。将从所有可用题目中随机选择。")
-                selected_questions = random.sample(available_questions, count)
+                # 基于全局分配计算当前题型的分配
+                selected_questions = []
+                total_questions = sum(rule['count'] for rule in paper_structure)
+                
+                print(f"\n=== 题型 {q_type} 知识点分配 ===")
+                print(f"题型需求: {count}道题")
+                
+                # 计算当前题型在全局分配中的比例
+                type_ratio = count / total_questions
+                print(f"题型比例: {type_ratio:.2%}")
+                
+                # 真正的按比例分配策略：确保各题型分配总和严格等于全局需求
+                type_level3_allocations = {}
+                
+                # 第一步：按比例计算每个三级代码在当前题型中的基础分配
+                remaining_count = count
+                for level3_code, global_allocation in global_level3_allocations.items():
+                    global_count = global_allocation['total_count']
+                    remaining_to_allocate = global_allocation['remaining_to_allocate']
+                    
+                    # 按比例计算当前题型应分配的数量
+                    if remaining_to_allocate > 0:
+                        exact_allocation = global_count * type_ratio
+                        base_allocation = int(exact_allocation)  # 向下取整
+                        # 确保不超过剩余可分配数量
+                        base_allocation = min(base_allocation, remaining_to_allocate)
+                    else:
+                        base_allocation = 0
+                        exact_allocation = 0
+                    
+                    type_level3_allocations[level3_code] = {
+                        'base_count': base_allocation,
+                        'exact_count': exact_allocation,
+                        'remainder': exact_allocation - base_allocation if exact_allocation > base_allocation else 0,
+                        'global_count': global_count,
+                        'remaining_to_allocate': remaining_to_allocate
+                    }
+                    remaining_count -= base_allocation
+                
+                # 第二步：将剩余题目按余数大小分配
+                if remaining_count > 0:
+                    # 只考虑还有剩余可分配数量的三级代码
+                    candidates = [(k, v) for k, v in type_level3_allocations.items() 
+                                if v['remaining_to_allocate'] > v['base_count'] and v['remainder'] > 0]
+                    candidates.sort(key=lambda x: x[1]['remainder'], reverse=True)
+                    
+                    for i in range(min(remaining_count, len(candidates))):
+                        level3_code = candidates[i][0]
+                        if type_level3_allocations[level3_code]['base_count'] < type_level3_allocations[level3_code]['remaining_to_allocate']:
+                            type_level3_allocations[level3_code]['base_count'] += 1
+                            remaining_count -= 1
+                            if remaining_count == 0:
+                                break
+                
+                # 更新全局分配记录
+                for level3_code, allocation in type_level3_allocations.items():
+                    allocated_count = allocation['base_count']
+                    global_level3_allocations[level3_code]['allocated_by_type'][q_type] = allocated_count
+                    global_level3_allocations[level3_code]['remaining_to_allocate'] -= allocated_count
+                
+                # 执行分配
+                for level3_code, allocation in type_level3_allocations.items():
+                    required_count = allocation['base_count']
+                    if required_count > 0:
+                        print(f"三级代码 {level3_code}: 全局需求{global_level3_allocations[level3_code]['total_count']}道, 当前题型分配{required_count}道题")
+                        
+                        if level3_code in questions_by_level3:
+                            available_for_this_code = questions_by_level3[level3_code]
+                            actual_count = min(required_count, len(available_for_this_code))
+                            
+                            if actual_count > 0:
+                                selected_from_this_code = random.sample(available_for_this_code, actual_count)
+                                selected_questions.extend(selected_from_this_code)
+                                print(f"  实际选择: {actual_count}道题")
+                            else:
+                                print(f"  警告: 该三级代码无可用题目")
+                        else:
+                            print(f"  警告: 题库中没有三级代码为 {level3_code} 的题目")
+                
+                print(f"\n题型分配验证: 总分配{sum(a['base_count'] for a in type_level3_allocations.values())}道题, 预期{count}道题")
+                
+                # 如果选择的题目数量不足，从其他可用题目中补充
+                if len(selected_questions) < count:
+                    remaining_needed = count - len(selected_questions)
+                    print(f"\n需要补充 {remaining_needed} 道题")
+                    
+                    # 收集所有未被选中的可用题目
+                    selected_ids = {q.id for q in selected_questions}
+                    remaining_questions = []
+                    for q in available_questions:
+                        if q.id not in used_question_ids and q.id not in selected_ids:
+                            try:
+                                parts = q.id.split('-')
+                                if len(parts) >= 9:
+                                    level3_code = f"{parts[4]}-{parts[5]}-{parts[6]}"
+                                    if level3_code in level3_code_usage:
+                                        if paper_set_num and paper_set_num > 1:
+                                            repeat_rate = level3_code_usage[level3_code] / (paper_set_num - 1)
+                                            if repeat_rate > repeat_rate_limit:
+                                                continue
+                                remaining_questions.append(q)
+                            except Exception:
+                                remaining_questions.append(q)
+                    
+                    if len(remaining_questions) >= remaining_needed:
+                        additional_questions = random.sample(remaining_questions, remaining_needed)
+                        selected_questions.extend(additional_questions)
+                        print(f"成功补充 {len(additional_questions)} 道题")
+                    else:
+                        print(f"警告: 只能补充 {len(remaining_questions)} 道题，仍缺少 {remaining_needed - len(remaining_questions)} 道题")
+                        selected_questions.extend(remaining_questions)
+                
+                print(f"最终选择题目数量: {len(selected_questions)}")
+                knowledge_filtered_questions = selected_questions
             else:
-                selected_questions = random.sample(filtered_questions, count)
+                # 如果没有知识点分布要求，只进行试题ID重复率筛选
+                knowledge_filtered_questions = []
+                for q in available_questions:
+                    # 如果题目已经使用过，跳过
+                    if q.id in used_question_ids:
+                        continue
+                    
+                    # 检查试题ID重复率约束
+                    if paper_set_num and paper_set_num > 1 and previous_papers_questions:
+                        # 计算当前题目与每套已生成试卷的重复情况
+                        should_skip = False
+                        for prev_paper_questions in previous_papers_questions:
+                            if q.id in prev_paper_questions:
+                                # 如果题目已在某套试卷中使用，跳过
+                                should_skip = True
+                                break
+                        
+                        if should_skip:
+                            continue
+                    
+                    knowledge_filtered_questions.append(q)
+                
+                # 如果没有知识点分布要求，随机选择指定数量的题目
+                if len(knowledge_filtered_questions) >= count:
+                    selected_questions = random.sample(knowledge_filtered_questions, count)
+                else:
+                    selected_questions = knowledge_filtered_questions
+            
+            # 确保有足够的题目
+            if not knowledge_distribution:
+                # 没有知识点分布要求的情况已在上面处理
+                pass
+            elif len(selected_questions) < count:
+                print(f"警告：题库 '{bank_name}' 中题型 '{q_type}' 的符合知识点分布和重复率约束的题目不足。需要 {count} 道，但只有 {len(selected_questions)} 道。")
+                if len(selected_questions) == 0:
+                    # 如果完全没有符合条件的题目，回退到随机选择
+                    selected_questions = random.sample(available_questions, min(count, len(available_questions)))
 
             for q in selected_questions:
-                # 更新已使用的题目ID和知识点代码
+                # 更新已使用的题目ID
                 used_question_ids.add(q.id)
-                
-                try:
-                    from utils import parse_question_id
-                    parsed = parse_question_id(q.id)
-                    level_codes = parsed.get("level_codes", [])
-                    
-                    # 确保有足够的层级代码
-                    if len(level_codes) >= 3:
-                        # 构建三级代码（例如：A-B-C）
-                        level3_code = "-".join(level_codes[:3])
-                        
-                        if level3_code not in level3_code_usage:
-                            level3_code_usage[level3_code] = 0
-                        level3_code_usage[level3_code] += 1
-                except Exception:
-                    pass
                 
                 pq = PaperQuestion(
                     paper_id=paper.id,
@@ -494,11 +660,88 @@ class PaperGenerator:
                 question_order += 1
         
         self.db_session.commit()
+        
+        # 验证试题重复率（如果是多套试卷）
+        if paper_set_num and paper_set_num > 1:
+            self._verify_paper_repeat_rate(paper.id, base_paper_name, repeat_rate_limit)
+        
+        # 验证各题型分配总和是否等于全局需求
+        if knowledge_distribution:
+            print(f"\n=== 各题型分配验证 ===")
+            for level3_code, allocation in global_level3_allocations.items():
+                type_sum = sum(allocation['allocated_by_type'].values())
+                print(f"  {level3_code}: 全局需求{allocation['total_count']}道, 各题型分配总和{type_sum}道")
+                
+                # 检查分配是否正确
+                if type_sum != allocation['total_count']:
+                    print(f"  ⚠️ 警告: 分配不匹配! 全局需求{allocation['total_count']}道, 实际分配{type_sum}道")
+        
+        # 输出最终统计信息
+        print("\n组卷完成统计:")
+        print(f"- 试卷名称: {paper.name}")
+        print(f"- 总题数: {question_order - 1}")
+        # 获取题库名称列表
+        bank_names = []
+        for r in paper_structure:
+            try:
+                bank = self.db_session.query(QuestionBank).filter(
+                    QuestionBank.name == r['question_bank_name']
+                ).first()
+                if bank:
+                    bank_names.append(bank.name)
+            except Exception as e:
+                print(f"获取题库名称错误: {str(e)}")
+        
+        print(f"- 使用题库: {', '.join(set(bank_names)) if bank_names else '无'}")
+        print(f"- 知识点分布:")
+        stats = self.get_level3_code_statistics(str(paper.id))
+        for code, percent in stats.items():
+            print(f"  - {code}: {percent}%")
+        
         return paper
-
+    
+    def _verify_paper_repeat_rate(self, current_paper_id: str, base_paper_name: str, repeat_rate_limit: float):
+        """验证当前试卷与已有试卷的重复率"""
+        try:
+            # 获取当前试卷的题目
+            current_questions = self.db_session.query(PaperQuestion).filter(
+                PaperQuestion.paper_id == current_paper_id
+            ).all()
+            current_question_ids = set(pq.question_id for pq in current_questions)
+            
+            # 获取同名系列的其他试卷
+            other_papers = self.db_session.query(Paper).filter(
+                Paper.name.like(f"{base_paper_name}%"),
+                Paper.id != current_paper_id
+            ).all()
+            
+            print(f"\n=== 试题重复率验证 ===")
+            print(f"当前试卷题目数: {len(current_question_ids)}")
+            
+            for other_paper in other_papers:
+                other_questions = self.db_session.query(PaperQuestion).filter(
+                    PaperQuestion.paper_id == other_paper.id
+                ).all()
+                other_question_ids = set(pq.question_id for pq in other_questions)
+                
+                # 计算重复题目数量
+                common_questions = current_question_ids.intersection(other_question_ids)
+                repeat_rate = len(common_questions) / len(current_question_ids) if current_question_ids else 0
+                
+                print(f"与 '{other_paper.name}' 的重复率: {repeat_rate:.2%} ({len(common_questions)}/{len(current_question_ids)})")
+                
+                if repeat_rate > repeat_rate_limit:
+                    print(f"警告: 重复率 {repeat_rate:.2%} 超过限制 {repeat_rate_limit:.2%}")
+                else:
+                    print(f"✓ 重复率符合要求")
+            
+            print(f"重复率验证完成")
+            
+        except Exception as e:
+            print(f"重复率验证失败: {e}")
+    
     def get_level3_code_statistics(self, paper_id: str) -> Dict:
         """获取试卷中题目的三级代码统计信息"""
-        from utils import parse_question_id
         
         paper = self.db_session.query(Paper).filter(Paper.id == paper_id).first()
         if not paper:
@@ -516,13 +759,12 @@ class PaperGenerator:
             question = pq.question
             try:
                 # 解析题目ID，提取三级代码
-                parsed = parse_question_id(question.id)
-                level_codes = parsed.get("level_codes", [])
-                
-                # 确保有足够的层级代码
-                if len(level_codes) >= 3:
-                    # 构建三级代码（例如：A-B-C）
-                    level3_code = "-".join(level_codes[:3])
+                # 使用正确的9段题目ID解析格式：BWGL-3-LL-B-A-A-A-001-001
+                # 第1-3段为题库名称代码，第4段为题型代码缩写（B-单选题），第5-7段为三级代码，第8段为知识点代码，第9段为顺序号
+                parts = question.id.split('-')
+                if len(parts) >= 9:
+                    # 构建三级代码（第5-7段，例如：A-A-A）
+                    level3_code = f"{parts[4]}-{parts[5]}-{parts[6]}"
                     
                     # 更新统计信息
                     if level3_code not in level3_code_stats:
@@ -588,7 +830,7 @@ class PaperGenerator:
                     q = pq.question
                     p = doc.add_paragraph()
                     p.add_run(f"第{pq.question_order}题. ").bold = True
-                    stem_text = q.stem if q.stem is not None else ""
+                    stem_text = q.question_stem if q.question_stem is not None else ""
                     p.add_run(stem_text)
 
                     # 添加选项，并为单选题排除 E 选项

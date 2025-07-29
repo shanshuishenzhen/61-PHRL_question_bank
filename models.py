@@ -28,30 +28,25 @@ Base = declarative_base()
 class Question(Base):
     __tablename__ = 'questions'
 
-    id = Column(String(255), primary_key=True, comment="主键，格式：三级代码-考核点代码-序号，例如：A-B-C-001-002")
-    # If you decide to keep serial_number_excel and knowledge_point_code as separate fields:
-    # serial_number_excel = Column(String(50), comment="对应Excel中的序号")
-    # knowledge_point_code = Column(String(100), comment="认定点代码/考核点代码")
+    id = Column(String(255), primary_key=True, comment="试题ID：题目唯一标识，格式为 'BWGL-3-LL-B-A-B-C-001-002'，共9段，以-分隔。第1-3段为题库名称代码，第4段为题型代码缩写，第5-7段为三级代码，第8段为认定点代码，第9段为顺序号")
+    seq_num = Column(String(50), comment="对应Excel中的序号")
+    assessment_code = Column(String(100), comment="认定点代码/考核点代码")
     
-    question_type_code = Column(CHAR(1), nullable=False, comment="题型代码: B, G, C, T, D, U, W, E, F")
-    # Alternatively, using the Enum defined above:
-    # question_type_code = Column(QuestionType, nullable=False, comment="题型代码")
+    question_type_code = Column(String(20), nullable=False, comment="题型代码: B（单选题）, G（多选题）, C（判断题）, T（填空题）, D（简答题）, U（计算题）, W（论述题）, E（案例分析题）, F（综合题）")
     
     question_number = Column(String(50), comment="题号")
-    stem = Column(Text, nullable=False, comment="试题题干")
-    option_a = Column(Text)
-    option_b = Column(Text)
-    option_c = Column(Text)
-    option_d = Column(Text)
-    option_e = Column(Text)
-    image_info = Column(String(255), comment="【图】及位置，可存储图片路径或描述")
+    question_stem = Column(Text, nullable=False, comment="试题题干")
+    option_a = Column(Text, comment="试题选项A")
+    option_b = Column(Text, comment="试题选项B")
+    option_c = Column(Text, comment="试题选项C")
+    option_d = Column(Text, comment="试题选项D")
+    option_e = Column(Text, comment="试题选项E")
+    image_location = Column(String(255), comment="【图】及位置，可存储图片路径或描述")
     correct_answer = Column(Text, nullable=False, comment="正确答案")
     
-    difficulty_code = Column(CHAR(1), nullable=False, comment="难度代码: 1, 2, 3, 4, 5")
-    # Alternatively, using the Enum defined above:
-    # difficulty_code = Column(DifficultyLevel, nullable=False, comment="难度代码")
+    difficulty_code = Column(String(20), nullable=False, comment="难度代码: 1（很简单）, 2（简单）, 3（中等）, 4（困难）, 5（很难）")
     
-    consistency_code = Column(CHAR(1), comment="一致性代码: 1, 2, 3, 4, 5")
+    consistency_code = Column(String(20), comment="一致性代码: 1（很低）, 2（低）, 3（中等）, 4（高）, 5（很高）")
     analysis = Column(Text, comment="解析")
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
@@ -63,8 +58,22 @@ class Question(Base):
     question_bank = relationship("QuestionBank", back_populates="questions")
     paper_questions = relationship("PaperQuestion", back_populates="question", cascade="all, delete-orphan")
 
+    @classmethod
+    def validate_id_format(cls, id_str):
+        """验证ID字符串格式是否符合规范"""
+        if not id_str or not isinstance(id_str, str):
+            return False
+        parts = id_str.split('-')
+        return len(parts) == 9 and all(part for part in parts)
+
+    def is_id_valid(self):
+        """实例方法验证当前ID是否有效"""
+        return self.validate_id_format(str(self.id))
+
     def __repr__(self):
-        return f"<Question(id='{self.id}', stem='{self.stem[:30]}>')>"
+        stem = getattr(self, 'question_stem', '')
+        stem_preview = stem[:30] if stem else ''
+        return f"<Question(id='{self.id}', question_stem_preview='{stem_preview}')>"
 
 class Paper(Base):
     """试卷模型"""
@@ -110,8 +119,8 @@ class QuestionGroup(Base):
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()), comment="分组ID")
     name = Column(String(255), nullable=False, comment="分组名称")
     description = Column(Text, comment="分组描述")
-    question_type_code = Column(CHAR(1), comment="题型代码")
-    difficulty_code = Column(CHAR(1), comment="难度代码")
+    question_type_code = Column(String(20), comment="题型代码: B（单选题）, G（多选题）, C（判断题）, T（填空题）, D（简答题）, U（计算题）, W（论述题）, E（案例分析题）, F（综合题）")
+    difficulty_code = Column(String(20), comment="难度代码: 1（很简单）, 2（简单）, 3（中等）, 4（困难）, 5（很难）")
     min_count = Column(Integer, default=1, comment="最少题目数量")
     max_count = Column(Integer, default=10, comment="最多题目数量")
     score_per_question = Column(Float, default=5.0, comment="每题分值")
@@ -124,14 +133,31 @@ class QuestionBank(Base):
     """题库模型"""
     __tablename__ = 'question_banks'
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()), comment="题库ID")
-    name = Column(String(255), unique=True, nullable=False, comment="题库名称")
+    题库名称 = Column(String(255), unique=True, nullable=False, comment="题库名称")
     created_at = Column(DateTime, default=datetime.datetime.utcnow, comment="创建时间")
 
     # 新增反向关系
     questions = relationship("Question", back_populates="question_bank", cascade="all, delete-orphan")
 
+    from sqlalchemy.ext.hybrid import hybrid_property
+
+    @hybrid_property
+    def name(self):
+        """兼容旧代码的题库名称属性"""
+        return self.题库名称
+
+    @name.setter
+    def name(self, value):
+        """设置题库名称"""
+        self.题库名称 = value
+
+    @name.expression
+    def name(cls):
+        """支持SQL查询的表达式"""
+        return cls.题库名称
+
     def __repr__(self):
-        return f"<QuestionBank(id='{self.id}', name='{self.name}')>"
+        return f"<QuestionBank(id='{self.id}', 题库名称='{self.题库名称}')>"
 
 # 示例：如何连接到MySQL数据库并创建表
 # Replace with your actual database connection string
