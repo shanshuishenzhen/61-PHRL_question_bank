@@ -397,6 +397,232 @@ python app.py
 - 电话：400-123-4567
 - 工作时间：周一至周五 9:00-18:00
 
+## 📦 Windows可执行文件打包
+
+### 🎯 打包概述
+
+本项目已成功打包为Windows可执行文件，支持在任何Windows系统上独立运行，无需安装Python环境或依赖包。
+
+### 🚀 快速使用
+
+#### 方法一：直接运行
+1. 下载并解压打包文件
+2. 双击 `PHRL题库管理系统.exe` 启动程序
+3. 程序会自动打开浏览器访问 http://localhost:5000
+
+#### 方法二：自动安装
+1. 运行 `install.bat` 自动安装脚本
+2. 按提示选择安装目录
+3. 安装完成后可通过桌面快捷方式启动
+
+### 🔧 打包详细过程
+
+#### 第一步：环境准备
+```bash
+# 安装PyInstaller
+python -m pip install pyinstaller
+```
+
+#### 第二步：配置spec文件
+创建并配置 `run.spec` 文件，包含以下关键配置：
+
+```python
+# -*- mode: python ; coding: utf-8 -*-
+a = Analysis(
+    ['run.py'],
+    pathex=[],
+    binaries=[],
+    datas=[
+        ('templates', 'templates'),
+        ('standard_field_config.json', '.'),
+        ('error_reports', 'error_reports'),
+    ],
+    hiddenimports=[
+        'sqlalchemy.dialects.sqlite',
+        'flask',
+        'openpyxl',
+        'docx',
+        'pandas',
+        'numpy'
+    ],
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=[],
+    noarchive=False,
+    optimize=0,
+)
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name='PHRL题库管理系统',
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=True,
+    console=True,
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+    icon='icon.ico'
+)
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=True,
+    upx_exclude=[],
+    name='PHRL题库管理系统'
+)
+```
+
+#### 第三步：代码优化
+修改 `run.py` 文件以适应打包环境：
+
+1. **添加打包环境检测**：
+```python
+def is_packaged():
+    """检测是否在打包环境中运行"""
+    return getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS')
+```
+
+2. **跳过依赖检查**：
+```python
+if is_packaged():
+    print("检测到打包环境，跳过依赖检查...")
+else:
+    check_pip()
+    install_dependencies()
+```
+
+3. **路径处理优化**：
+```python
+if is_packaged():
+    # 在打包环境中，切换到_internal目录
+    internal_dir = os.path.join(os.path.dirname(sys.executable), '_internal')
+    if os.path.exists(internal_dir):
+        os.chdir(internal_dir)
+```
+
+#### 第四步：执行打包
+```bash
+# 使用spec文件打包
+python -m PyInstaller run.spec --noconfirm
+```
+
+#### 第五步：创建安装工具
+生成 `install.bat` 自动安装脚本：
+```batch
+@echo off
+chcp 65001 >nul
+echo ========================================
+echo    PHRL题库管理系统 - 自动安装工具
+echo ========================================
+echo.
+
+set "DEFAULT_DIR=D:\PHRL_QuestionBank"
+set /p "INSTALL_DIR=请输入安装目录 (默认: %DEFAULT_DIR%): "
+if "%INSTALL_DIR%"=="" set "INSTALL_DIR=%DEFAULT_DIR%"
+
+echo.
+echo 正在安装到: %INSTALL_DIR%
+echo.
+
+if not exist "%INSTALL_DIR%" (
+    mkdir "%INSTALL_DIR%"
+)
+
+xcopy /E /I /Y "dist\PHRL题库管理系统" "%INSTALL_DIR%"
+
+echo.
+echo 正在创建桌面快捷方式...
+set "DESKTOP=%USERPROFILE%\Desktop"
+set "SHORTCUT=%DESKTOP%\PHRL题库管理系统.lnk"
+
+powershell -Command "$WshShell = New-Object -comObject WScript.Shell; $Shortcut = $WshShell.CreateShortcut('%SHORTCUT%'); $Shortcut.TargetPath = '%INSTALL_DIR%\PHRL题库管理系统.exe'; $Shortcut.WorkingDirectory = '%INSTALL_DIR%'; $Shortcut.Save()"
+
+echo.
+echo ========================================
+echo           安装完成！
+echo ========================================
+echo 程序已安装到: %INSTALL_DIR%
+echo 桌面快捷方式已创建
+echo.
+echo 使用方法：
+echo 1. 双击桌面快捷方式启动
+echo 2. 或直接运行: %INSTALL_DIR%\PHRL题库管理系统.exe
+echo 3. 程序启动后访问: http://localhost:5000
+echo.
+pause
+```
+
+### ✅ 打包特性
+
+- **🔒 完全离线**：包含所有依赖，无需网络连接
+- **🎯 一键启动**：双击即可运行，自动打开浏览器
+- **📁 智能路径**：自动处理打包环境的文件路径
+- **🖥️ 控制台输出**：显示详细运行状态和错误信息
+- **⚡ 快速部署**：支持自动安装脚本和桌面快捷方式
+- **🔧 环境适配**：自动检测打包环境，跳过不必要的检查
+
+### 📋 使用说明
+
+#### 系统要求
+- Windows 7/8/10/11 (64位)
+- 至少 500MB 可用磁盘空间
+- 5000端口未被占用
+
+#### 启动流程
+1. **环境检测**：自动检测Python版本和打包环境
+2. **路径切换**：切换到正确的工作目录
+3. **目录创建**：创建必要的数据目录
+4. **服务启动**：启动Flask Web服务
+5. **浏览器打开**：自动打开默认浏览器访问系统
+
+#### 故障排除
+- **端口占用**：如果5000端口被占用，请关闭占用程序或修改配置
+- **权限问题**：首次运行可能需要管理员权限
+- **防火墙**：确保防火墙允许程序访问网络
+- **杀毒软件**：部分杀毒软件可能误报，请添加信任
+
+### 📁 打包文件结构
+```
+dist/PHRL题库管理系统/
+├── PHRL题库管理系统.exe          # 主程序
+├── _internal/                    # 内部文件目录
+│   ├── templates/               # 模板文件
+│   ├── standard_field_config.json # 配置文件
+│   ├── error_reports/           # 错误报告目录
+│   └── [其他依赖文件]
+└── [PyInstaller生成的其他文件]
+```
+
+### 🔄 更新和维护
+
+#### 重新打包
+```bash
+# 清理旧文件
+rmdir /s dist
+rmdir /s build
+
+# 重新打包
+python -m PyInstaller run.spec --noconfirm
+```
+
+#### 版本管理
+- 修改 `run.spec` 中的版本信息
+- 更新 `使用说明.txt` 中的版本说明
+- 重新生成安装包
+
+---
+
 ---
 
 **题库管理模块** - 让试题管理和组卷更智能、更高效！

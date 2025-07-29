@@ -135,6 +135,16 @@ def start_application():
     """启动应用程序"""
     print("🚀 启动题库管理系统...")
     print()
+    
+    # 处理打包环境的路径问题
+    if getattr(sys, 'frozen', False):
+        # 打包环境：设置工作目录为_internal目录
+        bundle_dir = os.path.dirname(sys.executable)
+        internal_dir = os.path.join(bundle_dir, '_internal')
+        if os.path.exists(internal_dir):
+            os.chdir(internal_dir)
+            print(f"📁 切换到内部目录: {internal_dir}")
+    
     print("📊 系统信息:")
     print(f"   操作系统: {platform.system()} {platform.release()}")
     print(f"   Python版本: {sys.version.split()[0]}")
@@ -175,12 +185,20 @@ def main():
     if not check_python_version():
         sys.exit(1)
     
-    if not check_pip():
-        sys.exit(1)
+    # 检测是否为打包环境
+    is_packaged = getattr(sys, 'frozen', False)
     
-    # 安装依赖
-    if not install_dependencies():
-        print("⚠️  依赖安装失败，但继续尝试启动...")
+    if not is_packaged:
+        # 只在非打包环境中检查pip和安装依赖
+        if not check_pip():
+            sys.exit(1)
+        
+        # 安装依赖
+        if not install_dependencies():
+            print("⚠️  依赖安装失败，但继续尝试启动...")
+    else:
+        print("🔍 检测到打包环境，跳过依赖检查...")
+        print("✅ 所有依赖已内置")
     
     # 创建目录
     create_directories()
