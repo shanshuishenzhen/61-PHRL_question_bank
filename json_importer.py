@@ -26,9 +26,9 @@ def import_questions_from_json(json_path, db_session, bank_name="样例题库"):
 
     # 2. 自动同步题库表，确保"样例题库"存在
     try:
-        bank = db_session.query(QuestionBank).filter_by(name=bank_name).first()
+        bank = db_session.query(QuestionBank).filter_by(题库名称=bank_name).first()
         if not bank:
-            bank = QuestionBank(name=bank_name)
+            bank = QuestionBank(题库名称=bank_name)
             db_session.add(bank)
             db_session.commit()
         bank_id = bank.id
@@ -51,7 +51,7 @@ def import_questions_from_json(json_path, db_session, bank_name="样例题库"):
             'id': question_id,
             'question_bank_id': bank_id,
             'question_type_code': q_data.get("type_name", ""),
-            'stem': q_data.get("stem", ""),
+            'question_stem': q_data.get("stem", ""),  # 修复：使用正确的字段名
             'option_a': next((opt['text'] for opt in q_data.get("options", []) if opt['key'] == 'A'), ""),
             'option_b': next((opt['text'] for opt in q_data.get("options", []) if opt['key'] == 'B'), ""),
             'option_c': next((opt['text'] for opt in q_data.get("options", []) if opt['key'] == 'C'), ""),
@@ -62,7 +62,7 @@ def import_questions_from_json(json_path, db_session, bank_name="样例题库"):
             # 以下字段在我们的JSON中没有，使用默认值或留空
             'question_number': "", 
             'option_e': "",
-            'image_info': "",
+            'image_location': "",  # 修复：使用正确的字段名
             'consistency_code': "3（中等）" # 默认为中等
         }
         questions_to_add.append(mapped_data)

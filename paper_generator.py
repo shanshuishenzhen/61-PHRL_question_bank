@@ -96,6 +96,10 @@ class PaperGenerator:
         """根据规则选择题目"""
         query = self.db_session.query(Question)
         
+        # 按题库筛选（新增）
+        if rule.get('bank_id'):
+            query = query.filter(Question.bank_id == rule['bank_id'])
+        
         # 按题型筛选
         if rule.get('question_type'):
             query = query.filter(Question.question_type_code == rule['question_type'])
@@ -342,19 +346,25 @@ class PaperGenerator:
                 - repeat_rate_limit: 试题ID重复率限制，默认为0.09（9%）
                   三级代码是指题目ID中的第5-7段，例如"BWGL-3-LL-B-A-A-A-001-001"中的"A-A-A"
         """
-        # 获取重复率限制参数，默认为0.09（9%）
-        repeat_rate_limit = kwargs.get('repeat_rate_limit', 0.09)
-        print(f"使用试题ID重复率限制: {repeat_rate_limit * 100}%")
-        
-        paper = Paper(
-            name=paper_name,
-            description=kwargs.get('paper_description', f"基于知识点分布自动生成的试卷"),
-            total_score=kwargs.get('total_score', 100.0),
-            duration=kwargs.get('duration', 120),
-            difficulty_level=kwargs.get('difficulty_level', '中等'),
-        )
-        self.db_session.add(paper)
-        self.db_session.flush()
+        try:
+            # 获取重复率限制参数，默认为0.09（9%）
+            repeat_rate_limit = kwargs.get('repeat_rate_limit', 0.09)
+            print(f"使用试题ID重复率限制: {repeat_rate_limit * 100}%")
+            
+            paper = Paper(
+                name=paper_name,
+                description=kwargs.get('paper_description', f"基于知识点分布自动生成的试卷"),
+                total_score=kwargs.get('total_score', 100.0),
+                duration=kwargs.get('duration', 120),
+                difficulty_level=kwargs.get('difficulty_level', '中等'),
+            )
+            self.db_session.add(paper)
+            self.db_session.flush()
+            print(f"创建试卷成功，试卷ID: {paper.id}")
+        except Exception as e:
+            print(f"创建试卷失败: {str(e)}")
+            self.db_session.rollback()
+            raise
 
         # 获取已使用的题目ID，用于控制重复率
         # 记录已使用的题目ID和每套试卷的题目ID列表
@@ -451,7 +461,7 @@ class PaperGenerator:
 
             # 核心修改：通过JOIN和题库名称筛选题目
             base_query = self.db_session.query(Question).join(QuestionBank).filter(
-                QuestionBank.name == str(bank_name),
+                QuestionBank.题库名称 == str(bank_name),
                 Question.question_type_code.startswith(q_type)
             )
             
@@ -659,7 +669,14 @@ class PaperGenerator:
                 self.db_session.add(pq)
                 question_order += 1
         
-        self.db_session.commit()
+        # 提交数据库事务
+        try:
+            self.db_session.commit()
+            print(f"试卷 {paper.name} 生成成功，共添加 {question_order - 1} 道题目")
+        except Exception as e:
+            print(f"数据库提交失败: {str(e)}")
+            self.db_session.rollback()
+            raise Exception(f"组卷失败：数据库提交错误 - {str(e)}")
         
         # 验证试题重复率（如果是多套试卷）
         if paper_set_num and paper_set_num > 1:
@@ -685,7 +702,7 @@ class PaperGenerator:
         for r in paper_structure:
             try:
                 bank = self.db_session.query(QuestionBank).filter(
-                    QuestionBank.name == r['question_bank_name']
+                    QuestionBank.题库名称 == r['question_bank_name']
                 ).first()
                 if bank:
                     bank_names.append(bank.name)

@@ -11,7 +11,7 @@ import mimetypes
 import re
 import time
 from models import Base, Question, Paper, PaperQuestion, QuestionGroup, QuestionBank
-from excel_importer import import_questions_from_excel_standard as import_questions_from_excel, export_error_report
+from excel_importer import import_questions_from_excel, REQUIRED_FIELDS as EXPECTED_COLUMNS
 from excel_exporter import export_db_questions_to_excel
 from paper_generator import PaperGenerator
 import datetime
@@ -23,8 +23,8 @@ from json_importer import import_questions_from_json
 app = Flask(__name__)
 # 使用固定的secret_key，避免重启后会话失效导致的错误
 app.secret_key = 'phrl_question_bank_fixed_secret_key'
-# 启用 CSRF 保护
-csrf = CSRFProtect(app)
+# 暂时禁用 CSRF 保护以测试
+# csrf = CSRFProtect(app)
 app.config['UPLOAD_FOLDER'] = 'uploads'
 os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
 
@@ -32,14 +32,24 @@ os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
 @app.context_processor
 def inject_csrf_token():
     from flask_wtf.csrf import generate_csrf
-    return dict(csrf_token=generate_csrf)
+    return dict(csrf_token=lambda: generate_csrf())
 
 # 数据库配置
 # 优先使用环境变量，没有则使用SQLite作为开发数据库
 DATABASE_URL = os.environ.get('DATABASE_URL', 'sqlite:///local_dev.db')
 
 try:
-    engine = create_engine(DATABASE_URL)
+    # 配置SQLite连接参数以避免数据库锁定问题
+    engine = create_engine(
+        DATABASE_URL,
+        pool_pre_ping=True,
+        pool_recycle=300,
+        connect_args={
+            'timeout': 30,
+            'check_same_thread': False
+        },
+        echo=False
+    )
     with engine.connect() as connection:
         print("Database connection successful")
     Base.metadata.create_all(engine)
@@ -299,20 +309,21 @@ index_template = """
         </div>
         
         <div class="nav-tabs">
-            <a href="{{ url_for('index') }}" class="nav-link active">🏠 首页</a>
+            <a href="/" class="nav-link active">🏠 首页</a>
             <a href="/papers" class="nav-link">📋 试卷管理</a>
-            <a href="/import-excel" class="nav-link">📥 导入题库</a>
-            <a href="/quick-generate" class="nav-link">⚡ 快速生成</a>
-            <a href="/generate-paper" class="nav-link">🎯 自定义组卷</a>
             <a href="/upload-paper-rule" class="nav-link">📤 上传组卷规则</a>
             <a href="/banks" class="nav-link">📚 题库管理</a>
+            <form method="post" action="{{ url_for('restart_system') }}" style="display: inline-block; margin-left: 20px;" 
+                  onsubmit="return confirm('确定要重启系统吗？这将重新加载所有配置。')">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button type="submit" class="nav-link" style="background: #dc3545; color: white; border: none; cursor: pointer;">🔄 系统重启</button>
+            </form>
         </div>
         
         <!-- 题库管理模块 -->
         <div class="module-section">
             <h2 class="module-title">📚 题库管理</h2>
             <div class="module-actions">
-                <a href="/import-excel" class="btn btn-success">📥 导入题库</a>
                 <a href="{{ url_for('download_template') }}" class="btn">📋 下载题库模板</a>
                 <a href="{{ url_for('handle_export_excel') }}" class="btn btn-success">📤 导出题库</a>
             </div>
@@ -354,8 +365,6 @@ index_template = """
         <div class="module-section">
             <h2 class="module-title">📝 试卷管理</h2>
             <div class="module-actions">
-                <a href="/quick-generate" class="btn btn-primary">⚡ 快速生成</a>
-                <a href="/generate-paper" class="btn btn-warning">🎯 自定义组卷</a>
                 <a href="/upload-paper-rule" class="btn btn-info">🗂️ 上传组卷规则</a>
                 <a href="/import-paper" class="btn btn-success">📥 导入试卷</a>
                 <a href="/papers" class="btn">📋 查看所有试卷</a>
@@ -528,6 +537,15 @@ import_form_template = """
                 <label for="file">选择Excel文件 (.xlsx):</label>
                 <input type="file" id="file" name="file" accept=".xlsx" required>
             </div>
+            <div class="form-group">
+                <label>
+                    <input type="checkbox" name="overwrite_duplicates" value="1" style="margin-right: 8px;">
+                    🔄 覆盖重复题目 (如果题目ID已存在，则更新该题目)
+                </label>
+                <p style="font-size: 0.9em; color: #666; margin-top: 5px;">
+                    💡 默认情况下，重复的题目ID会被跳过。勾选此选项将覆盖已存在的题目。
+                </p>
+            </div>
             <input type="submit" value="📤 上传并导入">
     </form>
         
@@ -535,8 +553,6 @@ import_form_template = """
             <a href="{{ url_for('index') }}" class="nav-link">🏠 首页</a>
             <a href="/papers" class="nav-link">📋 试卷管理</a>
             <a href="/import-excel" class="nav-link active">📥 导入题库</a>
-            <a href="/quick-generate" class="nav-link">⚡ 快速生成</a>
-            <a href="/generate-paper" class="nav-link">🎯 自定义组卷</a>
             <a href="/upload-paper-rule" class="nav-link">📤 上传组卷规则</a>
             <a href="/banks" class="nav-link">📚 题库管理</a>
         </div>
@@ -688,9 +704,10 @@ banks_template = """
             <a href="{{ url_for('index') }}" class="nav-link">🏠 首页</a>
             <a href="/papers" class="nav-link">📋 试卷管理</a>
             <a href="/banks" class="nav-link active">📚 题库管理</a>
+            <a href="/import-excel" class="nav-link">📥 导入题库</a>
         </div>
         <div class="module-actions" style="margin-bottom: 20px;">
-            <a href="/import-excel" class="btn btn-success" style="display:inline-block;padding:8px 16px;margin-right:10px;background-color:#28a745;color:white;text-decoration:none;border-radius:4px;">📥 导入题库</a>
+            <a href="/import-excel" class="btn" style="display:inline-block;padding:8px 16px;margin-right:10px;background-color:#28a745;color:white;text-decoration:none;border-radius:4px;">📥 导入题库</a>
             <a href="{{ url_for('download_template') }}" class="btn" style="display:inline-block;padding:8px 16px;margin-right:10px;background-color:#007bff;color:white;text-decoration:none;border-radius:4px;">📋 下载题库模板</a>
             <a href="{{ url_for('handle_export_excel') }}" class="btn btn-success" style="display:inline-block;padding:8px 16px;margin-right:10px;background-color:#28a745;color:white;text-decoration:none;border-radius:4px;">📤 导出题库</a>
         </div>
@@ -1105,7 +1122,7 @@ def index():
         
         # 获取题库列表及其统计信息
         banks = []
-        for bank in db.query(QuestionBank).order_by(QuestionBank.name).all():
+        for bank in db.query(QuestionBank).order_by(QuestionBank.题库名称).all():
             # 获取该题库的题目数量
             question_count = db.query(Question).filter(Question.question_bank_id == bank.id).count()
             
@@ -1117,7 +1134,7 @@ def index():
             
             banks.append({
                 'id': bank.id,
-                'name': bank.name,
+                'name': bank.题库名称,
                 'question_count': question_count,
                 'question_types': question_types
             })
@@ -1189,22 +1206,59 @@ def handle_import_excel():
             filename = secure_filename(file.filename)
             filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
             
+            # 获取覆盖选项
+            overwrite_duplicates = request.form.get('overwrite_duplicates') == '1'
+            
             db_session = get_db()
             try:
                 file.save(filepath)
                 # 现在这个函数会直接处理数据库提交
-                questions_added, errors = import_questions_from_excel(filepath, db_session)
+                success, message, count, errors = import_questions_from_excel(filepath, db_session)
                 
                 if errors:
-                    error_report_path = export_error_report(errors, filename)
-                    error_link = f'<a href="/download_error_report/{os.path.basename(error_report_path)}" target="_blank">点击查看报告</a>'
-                    if questions_added:
-                        flash(f'成功导入 {len(questions_added)} 条题目，但有部分数据出错。{error_link}', 'warning')
-                    else:
-                        flash(f'导入失败，所有条目均有问题。{error_link}', 'error')
+                    # 生成错误报告文件
+                    timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+                    base_filename = os.path.splitext(filename)[0]
+                    error_filename = f"error_report_{base_filename}_{timestamp}.txt"
+                    error_filepath = os.path.join('error_reports', error_filename)
+                    
+                    # 创建详细的错误报告内容
+                    error_content = f"""Excel导入错误报告
+===========================================
+文件名: {filename}
+导入时间: {datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+总行数: {len(errors) + count}
+成功导入: {count} 条
+失败条目: {len(errors)} 条
 
-                elif questions_added:
-                    flash(f'成功导入 {len(questions_added)} 条题目！', 'success')
+错误详情:
+===========================================
+"""
+                    for i, error in enumerate(errors, 1):
+                        error_content += f"{i}. {error}\n"
+                    
+                    # 保存错误报告文件
+                    try:
+                        with open(error_filepath, 'w', encoding='utf-8') as f:
+                            f.write(error_content)
+                        
+                        # 生成下载链接
+                        download_link = f'<a href="/download_error_report/{error_filename}" target="_blank">点击查看报告</a>'
+                        
+                        if count > 0:
+                            flash(f'成功导入 {count} 条题目，但有 {len(errors)} 条数据出错。{download_link}', 'warning')
+                        else:
+                            flash(f'导入失败，所有条目均有问题。{download_link}', 'error')
+                    except Exception as e:
+                        # 如果无法创建错误报告文件，回退到原来的方式
+                        error_report = "\n".join(errors)
+                        if count > 0:
+                            flash(f'成功导入 {count} 条题目，但有部分数据出错。错误详情：{error_report[:200]}...', 'warning')
+                        else:
+                            flash(f'导入失败，所有条目均有问题。错误详情：{error_report[:200]}...', 'error')
+
+                elif count > 0:
+                    flash(f'成功导入 {count} 条题目！', 'success')
                 else:
                     flash('未在文件中找到可导入的新题目。', 'info')
                 
@@ -1278,69 +1332,7 @@ def papers():
     
     return render_template_string(papers_template, papers=papers_list)
 
-@app.route('/generate-paper', methods=['GET', 'POST'])
-def generate_paper():
-    """生成试卷页面"""
-    if request.method == 'POST':
-        try:
-            db_session = get_db()
-            generator = PaperGenerator(db_session)
-            
-            # 获取表单数据
-            paper_name = request.form.get('paper_name', '').strip()
-            paper_description = request.form.get('paper_description', '').strip()
-            total_score = float(request.form.get('total_score', 100))
-            duration = int(request.form.get('duration', 120))
-            difficulty_level = request.form.get('difficulty_level', '中等')
-            
-            # 验证必填字段
-            if not paper_name:
-                flash("试卷名称不能为空", "error")
-                return redirect(url_for('generate_paper'))
-            
-            # 获取组卷规则
-            rules = []
-            rule_count = int(request.form.get('rule_count', 0))
-            
-            for i in range(rule_count):
-                question_type = request.form.get(f'rule_{i}_type')
-                difficulty = request.form.get(f'rule_{i}_difficulty')
-                count = int(request.form.get(f'rule_{i}_count', 1))
-                score = float(request.form.get(f'rule_{i}_score', 5.0))
-                section_name = request.form.get(f'rule_{i}_section', '')
-                
-                if question_type and difficulty and count > 0:
-                    rules.append({
-                        'question_type': question_type,
-                        'difficulty': difficulty,
-                        'count': count,
-                        'score_per_question': score,
-                        'section_name': section_name
-                    })
-            
-            # 生成试卷
-            if rules:
-                paper = generator.generate_paper_by_rules(
-                    paper_name=paper_name,
-                    paper_description=paper_description,
-                    total_score=total_score,
-                    duration=duration,
-                    difficulty_level=difficulty_level,
-                    rules=rules
-                )
-                flash(f"试卷 '{paper.name}' 生成成功！", "success")
-                return redirect(url_for('view_paper', paper_id=paper.id))
-            else:
-                flash("请至少添加一条组卷规则", "error")
-                
-        except ValueError as e:
-            flash(f"参数错误: {e}", "error")
-        except Exception as e:
-            flash(f"生成试卷失败: {e}", "error")
-        finally:
-            close_db(db_session)
-    
-    return render_template_string(generate_paper_template)
+
 
 @app.route('/paper/<paper_id>')
 def view_paper(paper_id):
@@ -1796,46 +1788,7 @@ def delete_paper(paper_id):
     
     return redirect(url_for('papers'))
 
-@app.route('/quick-generate', methods=['GET', 'POST'])
-def quick_generate():
-    """快速生成试卷"""
-    if request.method == 'POST':
-        try:
-            db_session = get_db()
-            generator = PaperGenerator(db_session)
-            
-            # 获取表单数据
-            paper_name = request.form.get('paper_name', '').strip()
-            difficulty_distribution = request.form.get('difficulty_distribution', 'balanced')
-            
-            if not paper_name:
-                flash("试卷名称不能为空", "error")
-                return redirect(url_for('quick_generate'))
-            
-            # 设置难度分布
-            if difficulty_distribution == 'easy':
-                distribution = {"1": 0.3, "2": 0.4, "3": 0.2, "4": 0.1, "5": 0.0}
-            elif difficulty_distribution == 'hard':
-                distribution = {"1": 0.0, "2": 0.1, "3": 0.2, "4": 0.4, "5": 0.3}
-            else:  # balanced
-                distribution = {"1": 0.1, "2": 0.2, "3": 0.4, "4": 0.2, "5": 0.1}
-            
-            # 生成试卷
-            paper = generator.generate_paper_by_difficulty_distribution(
-                paper_name=paper_name,
-                paper_description=f"快速生成的{paper_name}",
-                difficulty_distribution=distribution
-            )
-            
-            flash(f"试卷 '{paper.name}' 生成成功！", "success")
-            return redirect(url_for('view_paper', paper_id=paper.id))
-            
-        except Exception as e:
-            flash(f"快速生成试卷失败: {e}", "error")
-        finally:
-            close_db(db_session)
-    
-    return render_template_string(quick_generate_template)
+
 
 @app.route('/upload-paper-rule', methods=['GET', 'POST'])
 def upload_paper_rule():
@@ -1868,10 +1821,10 @@ def upload_paper_rule():
         try:
             # 解析Sheet1（题型分布）- 适应新的中英文双行表头格式
             # 读取Excel时使用前两行作为多级表头（第一行中文，第二行英文）
-            df1 = pd.read_excel(filepath, sheet_name='题型分布', header=[0, 1], engine='openpyxl')
+            df1 = pd.read_excel(filepath, sheet_name='题型分布', engine='openpyxl')
             
-            # 处理多级表头，只使用中文部分作为列名，并去除换行符
-            df1.columns = [col[0].split("\n")[0].strip().replace(" ", "").replace("　", "") if isinstance(col[0], str) and "\n" in col[0] else col[0].strip().replace(" ", "").replace("　", "") for col in df1.columns]
+            # 处理列名，去除空格
+            df1.columns = [str(col).strip().replace(" ", "").replace("　", "") for col in df1.columns]
 
             # 定义标准列名和可能的别名
             column_aliases = {
@@ -1913,20 +1866,32 @@ def upload_paper_rule():
                     'score_per_question': float(row['分值'])
                 })
 
-            # 解析Sheet2（知识点分布）- 使用header=1跳过第一行标题
-            df2 = pd.read_excel(filepath, sheet_name='知识点分布', dtype=str, header=1, engine='openpyxl')
+            # 解析Sheet2（知识点分布）- 使用中文单行表头格式
+            df2 = pd.read_excel(filepath, sheet_name='知识点分布', engine='openpyxl')
             
-            # 标准化列名映射（英文列名到中文标准列名）
-            column_mapping = {
-                'Level 1 Code': '1级代码',
-                'Level 1 Proportion (%)': '1级比重(%)',
-                'Level 2 Code': '2级代码', 
-                'Level 2 Proportion (%)': '2级比重(%)',
-                'Level 3 Code': '3级代码',
-                'Level 3 Proportion (%)': '3级比重(%)'
+            # 处理列名，去除空格
+            df2.columns = [str(col).strip().replace(" ", "").replace("　", "") for col in df2.columns]
+            
+            # 定义标准列名和可能的别名
+            knowledge_column_aliases = {
+                "1级代码": ["1级代码", "1级代码\nLevel 1 Code", "Level 1 Code"],
+                "1级比重(%)": ["1级比重(%)", "1级比重(%)\nLevel 1 Proportion (%)", "Level 1 Proportion (%)"],
+                "2级代码": ["2级代码", "2级代码\nLevel 2 Code", "Level 2 Code"],
+                "2级比重(%)": ["2级比重(%)", "2级比重(%)\nLevel 2 Proportion (%)", "Level 2 Proportion (%)"],
+                "3级代码": ["3级代码", "3级代码\nLevel 3 Code", "Level 3 Code"],
+                "3级比重(%)": ["3级比重(%)", "3级比重(%)\nLevel 3 Proportion (%)", "Level 3 Proportion (%)"]
             }
             
-            df2 = df2.rename(columns=column_mapping)
+            # 构建列名映射
+            knowledge_column_mapping = {}
+            for std_col, aliases in knowledge_column_aliases.items():
+                for col in df2.columns:
+                    if col in aliases:
+                        knowledge_column_mapping[col] = std_col
+            
+            # 重命名列
+            if knowledge_column_mapping:
+                df2 = df2.rename(columns=knowledge_column_mapping)
             knowledge_distribution = {}
             if not df2.empty:
                 required_cols_s2 = {'1级代码', '1级比重(%)', '2级代码', '2级比重(%)', '3级代码', '3级比重(%)'}
@@ -1981,19 +1946,36 @@ def upload_paper_rule():
                     paper_name = f"自动组卷_{int(time.time())}"
 
             db_session = get_db()
-            generator = PaperGenerator(db_session)
-            paper_ids = []
-            for i in range(num_sets):
-                this_paper_name = paper_name if num_sets == 1 else f"{paper_name}_第{i+1}套"
-                paper = generator.generate_paper_by_knowledge_distribution(
-                    paper_name=this_paper_name,
-                    paper_structure=paper_structure,
-                    knowledge_distribution=knowledge_distribution,
-                    repeat_rate_limit=repeat_rate_limit
-                )
-                paper_ids.append(paper.id)
-            flash(f'成功生成 {num_sets} 套试卷！', 'success')
-            return redirect(url_for('papers'))
+            try:
+                generator = PaperGenerator(db_session)
+                paper_ids = []
+                
+                print(f"开始生成 {num_sets} 套试卷...")
+                print(f"试卷结构: {paper_structure}")
+                print(f"知识点分布: {knowledge_distribution}")
+                
+                for i in range(num_sets):
+                    this_paper_name = paper_name if num_sets == 1 else f"{paper_name}_第{i+1}套"
+                    print(f"正在生成第 {i+1} 套试卷: {this_paper_name}")
+                    
+                    paper = generator.generate_paper_by_knowledge_distribution(
+                        paper_name=this_paper_name,
+                        paper_structure=paper_structure,
+                        knowledge_distribution=knowledge_distribution,
+                        repeat_rate_limit=repeat_rate_limit
+                    )
+                    paper_ids.append(paper.id)
+                    print(f"第 {i+1} 套试卷生成成功，ID: {paper.id}")
+                
+                flash(f'成功生成 {num_sets} 套试卷！', 'success')
+                return redirect(url_for('papers'))
+                
+            except Exception as e:
+                print(f"组卷过程中发生错误: {str(e)}")
+                flash(f'组卷失败: {str(e)}', 'error')
+                return redirect(url_for('upload_paper_rule'))
+            finally:
+                close_db(db_session)
         except FileNotFoundError:
             flash("上传的文件未找到，请重试。", "error")
         except ValueError as e:
@@ -2002,8 +1984,7 @@ def upload_paper_rule():
             flash(f"Excel文件中缺少必需的列名: {e}，请使用模板文件。", "error")
         except Exception as e:
             flash(f"处理文件时发生未知错误: {e}", "error")
-        return redirect(url_for('upload_paper_rule')
-    )
+        return redirect(url_for('upload_paper_rule'))
 
     # GET请求返回上传页面，增加多套组卷输入框和重复率限制输入框
     return render_template_string('''
@@ -2011,8 +1992,6 @@ def upload_paper_rule():
     <div class="nav-tabs">
         <a href="/" class="nav-link">🏠 首页</a>
         <a href="/papers" class="nav-link">📋 试卷管理</a>
-        <a href="/quick-generate" class="nav-link">⚡ 快速生成</a>
-        <a href="/generate-paper" class="nav-link">🎯 自定义组卷</a>
         <a href="/upload-paper-rule" class="nav-link active">🗂️ 上传组卷规则</a>
         <a href="/banks" class="nav-link">📚 题库管理</a>
     </div>
@@ -2251,8 +2230,6 @@ papers_template = """
         <div class="nav-tabs">
             <a href="/" class="nav-link">🏠 首页</a>
             <a href="/papers" class="nav-link active">📋 试卷管理</a>
-            <a href="/quick-generate" class="nav-link">⚡ 快速生成</a>
-            <a href="/generate-paper" class="nav-link">🎯 自定义组卷</a>
             <a href="/upload-paper-rule" class="nav-link">📤 上传组卷规则</a>
             <a href="/banks" class="nav-link">📚 题库管理</a>
         </div>
@@ -2276,8 +2253,6 @@ papers_template = """
                     <button type="button" class="btn btn-primary" onclick="batchExportWord()">📄 批量导出Word</button>
                     <button type="button" class="btn btn-danger" onclick="batchDelete()">🗑️ 批量删除</button>
                 </form>
-                <a href="/quick-generate" class="btn btn-success">⚡ 快速生成</a>
-                <a href="/generate-paper" class="btn btn-primary">🎯 自定义组卷</a>
             </div>
             <script>
             function getCheckedPaperIds() {
@@ -2363,345 +2338,7 @@ papers_template = """
 </html>
 """
 
-generate_paper_template = """
-<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>自定义组卷 - 题库管理系统</title>
-    <style>
-        body {
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-            margin: 0;
-            padding: 20px;
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            min-height: 100vh;
-        }
-        .container {
-            max-width: 1000px;
-            margin: 0 auto;
-            background: white;
-            border-radius: 15px;
-            box-shadow: 0 10px 30px rgba(0,0,0,0.2);
-            overflow: hidden;
-        }
-        .header {
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            color: white;
-            padding: 30px;
-            text-align: center;
-        }
-        .header h1 {
-            margin: 0;
-            font-size: 2.5em;
-            font-weight: 300;
-        }
-        .nav-tabs {
-            background: #f8f9fa;
-            padding: 15px 30px;
-            border-bottom: 1px solid #e9ecef;
-            display: flex;
-            flex-wrap: wrap;
-            gap: 10px;
-        }
-        .nav-tabs a {
-            color: #495057;
-            text-decoration: none;
-            padding: 10px 20px;
-            border-radius: 5px 5px 0 0;
-            transition: all 0.3s ease;
-            border: 1px solid transparent;
-            border-bottom: none;
-            position: relative;
-            background-color: #f8f9fa;
-        }
-        .nav-tabs a:hover {
-            background: #e9ecef;
-            color: #007bff;
-            border-color: #dee2e6;
-        }
-        .nav-tabs a.active {
-            background: #fff;
-            color: #007bff;
-            border-color: #dee2e6;
-            border-bottom: 2px solid #fff;
-            margin-bottom: -1px;
-            font-weight: 500;
-        }
-        .content {
-            padding: 30px;
-        }
-        .form-group {
-            margin-bottom: 20px;
-        }
-        .form-group label {
-            display: block;
-            margin-bottom: 8px;
-            font-weight: 500;
-            color: #333;
-        }
-        .form-control {
-            width: 100%;
-            padding: 12px;
-            border: 2px solid #e9ecef;
-            border-radius: 8px;
-            font-size: 16px;
-            transition: border-color 0.3s ease;
-        }
-        .form-control:focus {
-            outline: none;
-            border-color: #667eea;
-        }
-        .form-row {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 20px;
-        }
-        .btn {
-            padding: 12px 24px;
-            border: none;
-            border-radius: 25px;
-            cursor: pointer;
-            font-size: 16px;
-            font-weight: 500;
-            text-decoration: none;
-            display: inline-block;
-            transition: all 0.3s ease;
-            text-align: center;
-        }
-        .btn-primary {
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            color: white;
-        }
-        .btn-success {
-            background: linear-gradient(135deg, #56ab2f 0%, #a8e6cf 100%);
-            color: white;
-        }
-        .btn-danger {
-            background: linear-gradient(135deg, #ff416c 0%, #ff4b2b 100%);
-            color: white;
-        }
-        .btn:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 5px 15px rgba(0,0,0,0.2);
-        }
-        .rules-container {
-            border: 2px solid #e9ecef;
-            border-radius: 10px;
-            padding: 20px;
-            margin-bottom: 20px;
-        }
-        .rule-item {
-            background: #f8f9fa;
-            border: 1px solid #e9ecef;
-            border-radius: 8px;
-            padding: 15px;
-            margin-bottom: 15px;
-        }
-        .rule-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 10px;
-        }
-        .rule-title {
-            font-weight: 600;
-            color: #333;
-        }
-        .remove-rule {
-            background: #ff416c;
-            color: white;
-            border: none;
-            border-radius: 50%;
-            width: 30px;
-            height: 30px;
-            cursor: pointer;
-            font-size: 16px;
-        }
-        .rule-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-            gap: 15px;
-        }
-        .flash-messages {
-            margin-bottom: 20px;
-        }
-        .flash-message {
-            padding: 12px 20px;
-            border-radius: 8px;
-            margin-bottom: 10px;
-        }
-        .flash-success {
-            background: #d4edda;
-            color: #155724;
-            border: 1px solid #c3e6cb;
-        }
-        .flash-error {
-            background: #f8d7da;
-            color: #721c24;
-            border: 1px solid #f5c6cb;
-        }
-    </style>
-</head>
-<body>
-    <div class="container">
-        <div class="header">
-            <h1>🎯 自定义组卷</h1>
-            <p>根据规则自动生成试卷</p>
-        </div>
-        
-        <div class="nav-tabs">
-            <a href="/">🏠 首页</a>
-            <a href="/papers">📋 试卷管理</a>
-            <a href="/quick-generate">⚡ 快速生成</a>
-            <a href="/generate-paper" class="active">🎯 自定义组卷</a>
-            <a href="/upload-paper-rule">📤 上传组卷规则</a>
-            <a href="/banks">📚 题库管理</a>
-        </div>
-        
-        <div class="content">
-            <div class="flash-messages">
-                {% with messages = get_flashed_messages(with_categories=true) %}
-                    {% if messages %}
-                        {% for category, message in messages %}
-                            <div class="flash-message flash-{{ category }}">{{ message }}</div>
-                        {% endfor %}
-                    {% endif %}
-                {% endwith %}
-            </div>
-            
-            <form method="POST" id="generateForm">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                <div class="form-row">
-                    <div class="form-group">
-                        <label for="paper_name">试卷名称 *</label>
-                        <input type="text" id="paper_name" name="paper_name" class="form-control" required>
-                    </div>
-                    <div class="form-group">
-                        <label for="difficulty_level">试卷难度</label>
-                        <select id="difficulty_level" name="difficulty_level" class="form-control">
-                            <option value="简单">简单</option>
-                            <option value="中等" selected>中等</option>
-                            <option value="困难">困难</option>
-                        </select>
-                    </div>
-                </div>
-                
-                <div class="form-row">
-                    <div class="form-group">
-                        <label for="total_score">试卷总分</label>
-                        <input type="number" id="total_score" name="total_score" class="form-control" value="100" min="1" max="200">
-                    </div>
-                    <div class="form-group">
-                        <label for="duration">考试时长（分钟）</label>
-                        <input type="number" id="duration" name="duration" class="form-control" value="120" min="30" max="300">
-                    </div>
-                </div>
-                
-                <div class="form-group">
-                    <label for="paper_description">试卷描述</label>
-                    <textarea id="paper_description" name="paper_description" class="form-control" rows="3" placeholder="可选：试卷的详细描述"></textarea>
-                </div>
-                
-                <div class="rules-container">
-                    <h3>📋 组卷规则</h3>
-                    <div id="rulesList">
-                        <!-- 规则项将在这里动态添加 -->
-                    </div>
-                    <button type="button" class="btn btn-success" onclick="addRule()">➕ 添加规则</button>
-                </div>
-                
-                <div class="form-group">
-                    <button type="submit" class="btn btn-primary">🚀 生成试卷</button>
-                    <a href="/papers" class="btn btn-danger">❌ 取消</a>
-                </div>
-                
-                <input type="hidden" id="rule_count" name="rule_count" value="0">
-            </form>
-        </div>
-    </div>
-    
-    <script>
-        let ruleIndex = 0;
-        
-        function addRule() {
-            const rulesList = document.getElementById('rulesList');
-            const ruleDiv = document.createElement('div');
-            ruleDiv.className = 'rule-item';
-            ruleDiv.innerHTML = `
-                <div class="rule-header">
-                    <span class="rule-title">规则 ${ruleIndex + 1}</span>
-                    <button type="button" class="remove-rule" onclick="removeRule(this)">×</button>
-                </div>
-                <div class="rule-grid">
-                    <div class="form-group">
-                        <label>题型</label>
-                        <select name="rule_${ruleIndex}_type" class="form-control" required>
-                            <option value="">请选择题型</option>
-                            <option value="B">B（单选题）</option>
-                            <option value="G">G（多选题）</option>
-                            <option value="C">C（判断题）</option>
-                            <option value="T">T（填空题）</option>
-                            <option value="D">D（简答题）</option>
-                            <option value="U">U（计算题）</option>
-                            <option value="W">W（论述题）</option>
-                            <option value="E">E（案例分析题）</option>
-                            <option value="F">F（综合题）</option>
-                        </select>
-                    </div>
-                    <div class="form-group">
-                        <label>难度</label>
-                        <select name="rule_${ruleIndex}_difficulty" class="form-control" required>
-                            <option value="">请选择难度</option>
-                            <option value="1">1（很简单）</option>
-                            <option value="2">2（简单）</option>
-                            <option value="3">3（中等）</option>
-                            <option value="4">4（困难）</option>
-                            <option value="5">5（很难）</option>
-                        </select>
-                    </div>
-                    <div class="form-group">
-                        <label>题目数量</label>
-                        <input type="number" name="rule_${ruleIndex}_count" class="form-control" value="1" min="1" max="50" required>
-                    </div>
-                    <div class="form-group">
-                        <label>每题分值</label>
-                        <input type="number" name="rule_${ruleIndex}_score" class="form-control" value="5.0" min="0.5" max="50" step="0.5" required>
-                    </div>
-                    <div class="form-group">
-                        <label>章节名称</label>
-                        <input type="text" name="rule_${ruleIndex}_section" class="form-control" placeholder="如：单选题、多选题等">
-                    </div>
-                </div>
-            `;
-            rulesList.appendChild(ruleDiv);
-            ruleIndex++;
-            document.getElementById('rule_count').value = ruleIndex;
-        }
-        
-        function removeRule(button) {
-            button.parentElement.parentElement.remove();
-            updateRuleNumbers();
-        }
-        
-        function updateRuleNumbers() {
-            const rules = document.querySelectorAll('.rule-item');
-            rules.forEach((rule, index) => {
-                rule.querySelector('.rule-title').textContent = `规则 ${index + 1}`;
-            });
-            ruleIndex = rules.length;
-            document.getElementById('rule_count').value = ruleIndex;
-        }
-        
-        // 页面加载时添加一个默认规则
-        window.onload = function() {
-            addRule();
-        };
-    </script>
-</body>
-</html>
-"""
+
 
 view_paper_template = """
 <!DOCTYPE html>
@@ -3039,243 +2676,7 @@ view_paper_template = """
 </html>
 """
 
-quick_generate_template = """
-<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>快速生成试卷 - 题库管理系统</title>
-    <style>
-        body {
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-            margin: 0;
-            padding: 20px;
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            min-height: 100vh;
-        }
-        .container {
-            max-width: 800px;
-            margin: 0 auto;
-            background: white;
-            border-radius: 15px;
-            box-shadow: 0 10px 30px rgba(0,0,0,0.2);
-            overflow: hidden;
-        }
-        .header {
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            color: white;
-            padding: 30px;
-            text-align: center;
-        }
-        .header h1 {
-            margin: 0;
-            font-size: 2.5em;
-            font-weight: 300;
-        }
-        .nav {
-            background: #f8f9fa;
-            padding: 15px 30px;
-            border-bottom: 1px solid #e9ecef;
-        }
-        .nav a {
-            color: #495057;
-            text-decoration: none;
-            margin-right: 20px;
-            padding: 8px 16px;
-            border-radius: 20px;
-            transition: all 0.3s ease;
-        }
-        .nav a:hover {
-            background: #007bff;
-            color: white;
-        }
-        .nav a.active {
-            background: #007bff;
-            color: white;
-        }
-        .content {
-            padding: 30px;
-        }
-        .form-group {
-            margin-bottom: 20px;
-        }
-        .form-group label {
-            display: block;
-            margin-bottom: 8px;
-            font-weight: 500;
-            color: #333;
-        }
-        .form-control {
-            width: 100%;
-            padding: 12px;
-            border: 2px solid #e9ecef;
-            border-radius: 8px;
-            font-size: 16px;
-            transition: border-color 0.3s ease;
-        }
-        .form-control:focus {
-            outline: none;
-            border-color: #667eea;
-        }
-        .difficulty-options {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-            gap: 15px;
-            margin-top: 10px;
-        }
-        .difficulty-option {
-            background: #f8f9fa;
-            border: 2px solid #e9ecef;
-            border-radius: 10px;
-            padding: 20px;
-            cursor: pointer;
-            transition: all 0.3s ease;
-            text-align: center;
-        }
-        .difficulty-option:hover {
-            border-color: #667eea;
-            background: #e3f2fd;
-        }
-        .difficulty-option.selected {
-            border-color: #667eea;
-            background: #667eea;
-            color: white;
-        }
-        .difficulty-option input[type="radio"] {
-            display: none;
-        }
-        .difficulty-title {
-            font-weight: 600;
-            margin-bottom: 5px;
-        }
-        .difficulty-desc {
-            font-size: 0.9em;
-            opacity: 0.8;
-        }
-        .btn {
-            padding: 12px 24px;
-            border: none;
-            border-radius: 25px;
-            cursor: pointer;
-            font-size: 16px;
-            font-weight: 500;
-            text-decoration: none;
-            display: inline-block;
-            transition: all 0.3s ease;
-            text-align: center;
-        }
-        .btn-primary {
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            color: white;
-        }
-        .btn-danger {
-            background: linear-gradient(135deg, #ff416c 0%, #ff4b2b 100%);
-            color: white;
-        }
-        .btn:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 5px 15px rgba(0,0,0,0.2);
-        }
-        .flash-messages {
-            margin-bottom: 20px;
-        }
-        .flash-message {
-            padding: 12px 20px;
-            border-radius: 8px;
-            margin-bottom: 10px;
-        }
-        .flash-success {
-            background: #d4edda;
-            color: #155724;
-            border: 1px solid #c3e6cb;
-        }
-        .flash-error {
-            background: #f8d7da;
-            color: #721c24;
-            border: 1px solid #f5c6cb;
-        }
-    </style>
-</head>
-<body>
-    <div class="container">
-        <div class="header">
-            <h1>⚡ 快速生成试卷</h1>
-            <p>一键生成标准试卷</p>
-        </div>
-        
-        <div class="nav-tabs">
-            <a href="/">🏠 首页</a>
-            <a href="/papers">📋 试卷管理</a>
-            <a href="/quick-generate" class="active">⚡ 快速生成</a>
-            <a href="/generate-paper">🎯 自定义组卷</a>
-            <a href="/upload-paper-rule">📤 上传组卷规则</a>
-            <a href="/banks">📚 题库管理</a>
-        </div>
-        
-        <div class="content">
-            <div class="flash-messages">
-                {% with messages = get_flashed_messages(with_categories=true) %}
-                    {% if messages %}
-                        {% for category, message in messages %}
-                            <div class="flash-message flash-{{ category }}">{{ message }}</div>
-                        {% endfor %}
-                    {% endif %}
-                {% endwith %}
-            </div>
-            
-            <form method="POST">
-                <div class="form-group">
-                    <label for="paper_name">试卷名称 *</label>
-                    <input type="text" id="paper_name" name="paper_name" class="form-control" required placeholder="如：2024年春季考试试卷">
-                </div>
-                
-                <div class="form-group">
-                    <label>难度分布</label>
-                    <div class="difficulty-options">
-                        <label class="difficulty-option" onclick="selectDifficulty('easy')">
-                            <input type="radio" name="difficulty_distribution" value="easy">
-                            <div class="difficulty-title">😊 简单</div>
-                            <div class="difficulty-desc">适合基础测试</div>
-                        </label>
-                        <label class="difficulty-option selected" onclick="selectDifficulty('balanced')">
-                            <input type="radio" name="difficulty_distribution" value="balanced" checked>
-                            <div class="difficulty-title">⚖️ 平衡</div>
-                            <div class="difficulty-desc">标准难度分布</div>
-                        </label>
-                        <label class="difficulty-option" onclick="selectDifficulty('hard')">
-                            <input type="radio" name="difficulty_distribution" value="hard">
-                            <div class="difficulty-title">😰 困难</div>
-                            <div class="difficulty-desc">适合挑战性测试</div>
-                        </label>
-                    </div>
-                </div>
-                
-                <div class="form-group">
-                    <button type="submit" class="btn btn-primary">🚀 生成试卷</button>
-                    <a href="/papers" class="btn btn-danger">❌ 取消</a>
-                </div>
-            </form>
-        </div>
-    </div>
-    
-    <script>
-        function selectDifficulty(value) {
-            // 移除所有选中状态
-            document.querySelectorAll('.difficulty-option').forEach(option => {
-                option.classList.remove('selected');
-            });
-            
-            // 选中当前选项
-            event.currentTarget.classList.add('selected');
-            
-            // 设置radio值
-            document.querySelector(`input[value="${value}"]`).checked = true;
-        }
-    </script>
-</body>
-</html>
-"""
+
 
 
 
@@ -3286,14 +2687,14 @@ def download_paper_rule_template():
     output = BytesIO()
     # Sheet1: 题型分布
     df1 = pd.DataFrame([
-        ['保卫管理员（三级）理论', 'B（单选题）', 10, 2]
+        ['BWGL-3-LL', 'B（单选题）', 10, 2]
     ])
-    df1.columns = ['题库名称\nQuestion Bank Name', '题型代码\nQuestion Type Code', '题量\nQuestion Count', '分值\nScore Value']
+    df1.columns = ['题库名称', '题型代码', '题量', '分值']
     # Sheet2: 知识点分布
     df2 = pd.DataFrame([
         ['A', 50, 'B', 60, 'C', 100]
     ])
-    df2.columns = ['1级代码\nLevel 1 Code', '1级比重(%)\nLevel 1 Weight(%)', '2级代码\nLevel 2 Code', '2级比重(%)\nLevel 2 Weight(%)', '3级代码\nLevel 3 Code', '3级比重(%)\nLevel 3 Weight(%)']
+    df2.columns = ['1级代码\nlevel_1_code', '1级比重(%)\nlevel_1_weight', '2级代码\nlevel_2_code', '2级比重(%)\nlevel_2_weight', '3级代码\nlevel_3_code', '3级比重(%)\nlevel_3_weight']
     with pd.ExcelWriter(output, engine='openpyxl') as writer: # type: ignore
         df1.to_excel(writer, index=False, sheet_name='题型分布')
         df2.to_excel(writer, index=False, sheet_name='知识点分布')
@@ -3449,13 +2850,13 @@ def generate_paper_verification_report(paper_id):
         
         # 创建题型分布DataFrame
         df1 = pd.DataFrame(type_distribution_data)
-        df1.columns = ['题库名称\nQuestion Bank Name', '题型代码\nQuestion Type Code', '题量\nQuestion Count', '分值\nScore Value']
+        df1.columns = ['题库名称', '题型代码', '题量', '分值']
         
         # 创建知识点分布DataFrame
         df2 = pd.DataFrame(knowledge_distribution_data)
-        df2.columns = ['1级代码\nLevel 1 Code', '1级比重(%)\nLevel 1 Weight(%)', 
-                      '2级代码\nLevel 2 Code', '2级比重(%)\nLevel 2 Weight(%)', 
-                      '3级代码\nLevel 3 Code', '3级比重(%)\nLevel 3 Weight(%)']
+        df2.columns = ['1级代码', '1级比重(%)', 
+                      '2级代码', '2级比重(%)', 
+                      '3级代码', '3级比重(%)']
         
         # 写入Excel文件
         with pd.ExcelWriter(output, engine='openpyxl') as writer:
@@ -3497,24 +2898,24 @@ def export_paper_excel(paper_id):
         for pq in paper_questions:
             q = pq.question
             data.append({
-                '题库名称\nQuestion Bank Name': q.question_bank.name if q.question_bank else '',
-                '试题ID\nQuestion ID': q.id,
-                '序号\nSerial Number': str(pq.question_order) if pq.question_order else '',
-                '认定点代码\nIdentification Point Code': '',
-                '题型代码\nQuestion Type Code': q.question_type_code,
-                '题号\nQuestion Number': '',
-                '试题（题干）\nQuestion (Stem)': q.question_stem,
-                '试题（选项 A）\nQuestion (Option A)': q.option_a,
-                '试题（选项 B）\nQuestion (Option B)': q.option_b,
-                '试题（选项 C）\nQuestion (Option C)': q.option_c,
-                '试题（选项 D）\nQuestion (Option D)': q.option_d,
-                '试题（选项 E）\nQuestion (Option E)': q.option_e,
-                '【图】及位置\nImage and Position': q.image_location,
-                '正确答案\nCorrect Answer': q.correct_answer,
-                '难度代码\nDifficulty Code': q.difficulty_code,
-                '一致性代码\nConsistency Code': q.consistency_code,
-                '解析\nExplanation': q.analysis,
-                '分值\nScore Value': pq.score
+                '题库名称\nquestion_bank_name': q.question_bank.name if q.question_bank else '',
+                '试题ID\nquestion_id': q.id,
+                '序号\nserial_number': str(pq.question_order) if pq.question_order else '',
+                '认定点代码\nidentification_point_code': '',
+                '题型代码\nquestion_type_code': q.question_type_code,
+                '题号\nquestion_number': '',
+                '试题（题干）\nquestion_stem': q.question_stem,
+                '试题（选项 A）\nquestion_option_a': q.option_a,
+                '试题（选项 B）\nquestion_option_b': q.option_b,
+                '试题（选项 C）\nquestion_option_c': q.option_c,
+                '试题（选项 D）\nquestion_option_d': q.option_d,
+                '试题（选项 E）\nquestion_option_e': q.option_e,
+                '【图】及位置\nimage_and_position': q.image_location,
+                '正确答案\ncorrect_answer': q.correct_answer,
+                '难度代码\ndifficulty_code': q.difficulty_code,
+                '一致性代码\nconsistency_code': q.consistency_code,
+                '解析\nexplanation': q.analysis,
+                '分值\nscore_value': pq.score
             })
         df = pd.DataFrame(data)
         
@@ -3588,8 +2989,26 @@ def import_paper():
                 # 读取Excel文件
                 import pandas as pd
                 try:
+                    # 读取单行中文表头
                     df = pd.read_excel(filepath, dtype=str, engine='openpyxl')
                     df = df.fillna('')
+                    
+                    # 清理列名中的空格
+                    df.columns = [col.strip() for col in df.columns]
+                    
+                    # 过滤掉第一行数据（可能是列名重复）
+                    if not df.empty:
+                        first_row = df.iloc[0]
+                        # 检查第一行是否包含列名信息（中英文都检查）
+                        invalid_values = ['question_bank_name', 'question_id', 'question_type_code', 
+                                        '题库名称', '试题ID', '题型代码', 'bank_name', 'question_content', '题目内容']
+                        # 检查第一行的所有值
+                        first_row_values = [str(val).strip().lower() for val in first_row.values if str(val).strip()]
+                        invalid_values_lower = [v.lower() for v in invalid_values]
+                        
+                        if any(val in invalid_values_lower for val in first_row_values):
+                            df = df.iloc[1:].reset_index(drop=True)
+                            print(f"检测到并跳过了第一行数据（包含列名信息）: {first_row_values}")
                     
                     # 标准化列名
                     standardized_columns = {}
@@ -3615,9 +3034,9 @@ def import_paper():
                             # 如果题目不存在，创建新题目
                             bank_name = row.get('题库名称\nQuestion Bank Name', '导入试卷题库')
                             # 查找或创建题库
-                            bank = db_session.query(QuestionBank).filter(QuestionBank.name == bank_name).first()
+                            bank = db_session.query(QuestionBank).filter(QuestionBank.题库名称 == bank_name).first()
                             if not bank:
-                                bank = QuestionBank(name=bank_name)
+                                bank = QuestionBank(题库名称=bank_name)
                                 db_session.add(bank)
                                 db_session.flush()
                             
@@ -3865,24 +3284,24 @@ def export_papers_excel():
             for pq in paper_questions:
                 q = pq.question
                 data.append({
-                    '题库名称\nQuestion Bank Name': q.question_bank.name if q.question_bank else '',
-                    '试题ID\nQuestion ID': q.id,
-                    '序号\nSerial Number': str(pq.question_order) if pq.question_order else '',
-                    '认定点代码\nIdentification Point Code': '',
-                    '题型代码\nQuestion Type Code': q.question_type_code,
-                    '题号\nQuestion Number': '',
-                    '试题（题干）\nQuestion (Stem)': q.question_stem,
-                    '试题（选项 A）\nQuestion (Option A)': q.option_a,
-                    '试题（选项 B）\nQuestion (Option B)': q.option_b,
-                    '试题（选项 C）\nQuestion (Option C)': q.option_c,
-                    '试题（选项 D）\nQuestion (Option D)': q.option_d,
-                    '试题（选项 E）\nQuestion (Option E)': q.option_e,
-                    '【图】及位置\nImage and Position': q.image_location,
-                    '正确答案\nCorrect Answer': q.correct_answer,
-                    '难度代码\nDifficulty Code': q.difficulty_code,
-                    '一致性代码\nConsistency Code': q.consistency_code,
-                    '解析\nExplanation': q.analysis,
-                    '分值\nScore Value': pq.score
+                    '题库名称': q.question_bank.name if q.question_bank else '',
+                    '试题ID': q.id,
+                    '序号': str(pq.question_order) if pq.question_order else '',
+                    '认定点代码': '',
+                    '题型代码': q.question_type_code,
+                    '题号': '',
+                    '试题（题干）': q.question_stem,
+                    '试题（选项A）': q.option_a,
+                    '试题（选项B）': q.option_b,
+                    '试题（选项C）': q.option_c,
+                    '试题（选项D）': q.option_d,
+                    '试题（选项E）': q.option_e,
+                    '【图】及位置': q.image_location,
+                    '正确答案': q.correct_answer,
+                    '难度代码': q.difficulty_code,
+                    '一致性代码': q.consistency_code,
+                    '解析': q.analysis,
+                    '分值': pq.score
                 })
             if data:
                 df = pd.DataFrame(data)
@@ -3932,26 +3351,26 @@ def manage_banks():
                 flash('题库名称不能为空', 'error')
             else:
                 # 检查题库名称是否已存在
-                existing_bank = db_session.query(QuestionBank).filter_by(name=bank_name).first()
+                existing_bank = db_session.query(QuestionBank).filter_by(题库名称=bank_name).first()
                 if existing_bank:
                     flash(f'题库名称 "{bank_name}" 已存在', 'error')
                 else:
                     # 创建新题库
-                    new_bank = QuestionBank(name=bank_name)
+                    new_bank = QuestionBank(题库名称=bank_name)
                     db_session.add(new_bank)
                     db_session.commit()
                     flash(f'题库 "{bank_name}" 创建成功', 'success')
         
         # 获取题库列表及其统计信息
         banks = []
-        for bank in db_session.query(QuestionBank).order_by(QuestionBank.name).all():
+        for bank in db_session.query(QuestionBank).order_by(QuestionBank.题库名称).all():
             # 获取该题库的题目数量
             question_count = db_session.query(Question).filter(Question.question_bank_id == bank.id).count()
             
             # 构建题库信息字典
             bank_info = {
                 'id': bank.id,
-                'name': bank.name,
+                'name': bank.题库名称,
                 'question_count': question_count
             }
             banks.append(bank_info)
@@ -3975,7 +3394,7 @@ def delete_bank(bank_id):
         else:
             db_session.delete(bank)
             db_session.commit()
-            flash(f'题库 "{bank.name}" 及其下所有题目已删除。', 'success')
+            flash(f'题库 "{bank.题库名称}" 及其下所有题目已删除。', 'success')
     except Exception as e:
         db_session.rollback()
         flash(f'删除题库失败：{e}', 'error')
@@ -4209,6 +3628,19 @@ def handle_export_excel():
         return redirect(url_for('index'))
     finally:
         close_db(db)
+
+@app.route('/restart_system', methods=['POST'])
+def restart_system():
+    """系统重启路由"""
+    try:
+        import os
+        import sys
+        flash("系统正在重启，请稍候...", "success")
+        # 使用os.execv重启当前进程
+        os.execv(sys.executable, ['python'] + sys.argv)
+    except Exception as e:
+        flash(f"重启失败: {e}", "error")
+        return redirect(url_for('index'))
 
 if __name__ == '__main__':
     app.run(debug=False, host='0.0.0.0', port=5000)

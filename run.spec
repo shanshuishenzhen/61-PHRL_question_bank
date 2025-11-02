@@ -8,8 +8,7 @@ a = Analysis(
     datas=[
         ('templates', 'templates'),
         ('standard_field_config.json', '.'),
-        ('requirements.txt', '.'),
-        ('error_reports', 'error_reports')
+        ('requirements.txt', '.')
     ],
     hiddenimports=[
         'sqlalchemy.sql.default_comparator',

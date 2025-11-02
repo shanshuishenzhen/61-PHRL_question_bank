@@ -13,30 +13,30 @@ from openpyxl.utils.dataframe import dataframe_to_rows
 def create_question_bank_template():
     """创建题库模板"""
     
-    # 创建示例数据
+    # 创建示例数据 - 使用中文单行表头
     template_data = {
-        '题库名称\nBank Name': ['保卫管理员（三级）理论']*4,
-        'ID\nID': ['BWGL-3-LL-B-A-A-A-001-001', 'BWGL-3-LL-G-A-A-A-001-002', 'BWGL-3-LL-C-A-A-A-001-003', 'BWGL-3-LL-T-A-A-A-001-004'],
-        '序号\nSerial Number': ['1', '2', '3', '4'],
-        '认定点代码\nCertification Point Code': ['A-B-C-001', 'A-B-C-001', 'A-B-C-001', 'A-B-C-001'],
-        '题型代码\nQuestion Type': ['B（单选题）', 'G（多选题）', 'C（判断题）', 'T（填空题）'],
-        '题号\nQuestion Number': ['001', '002', '003', '004'],
-        '试题（题干）\nQuestion Stem': [
+        '题库名称': ['保卫管理员（三级）理论']*4,
+        'ID': ['BWGL-3-LL-B-A-A-A-001-001', 'BWGL-3-LL-G-A-A-A-001-002', 'BWGL-3-LL-C-A-A-A-001-003', 'BWGL-3-LL-T-A-A-A-001-004'],
+        '序号': ['1', '2', '3', '4'],
+        '认定点代码': ['A-B-C-001', 'A-B-C-001', 'A-B-C-001', 'A-B-C-001'],
+        '题型代码': ['B（单选题）', 'G（多选题）', 'C（判断题）', 'T（填空题）'],
+        '题号': ['001', '002', '003', '004'],
+        '试题（题干）': [
             '示例：下列哪项属于安全管理的基本原则？',
             '示例：关于健康管理，下列哪些说法是正确的？',
             '示例：健康管理师的主要职责包括健康教育。',
             '示例：请填写健康管理的核心内容。'
         ],
-        '试题（选项A）\nOption A': ['A. 预防为主', 'A. 仅体检', '', ''],
-        '试题（选项B）\nOption B': ['B. 以罚代管', 'B. 个体化干预', '', ''],
-        '试题（选项C）\nOption C': ['C. 事后补救', 'C. 过程管理', '', ''],
-        '试题（选项D）\nOption D': ['D. 只重结果', 'D. 结果评估', '', ''],
-        '试题（选项E）\nOption E': ['', 'E. 全程管理', '', ''],
-        '【图】及位置\nImage Location': ['', '', '', ''],
-        '正确答案\nCorrect Answer': ['A', 'A,B,C', '正确', '健康评估、健康干预、健康教育'],
-        '难度代码\nDifficulty Code': ['3（中等）', '4（困难）', '2（简单）', '3（中等）'],
-        '一致性代码\nConsistency Code': ['4（高）', '5（很高）', '3（中等）', '4（高）'],
-        '解析\nAnalysis': [
+        '试题（选项A）': ['A. 预防为主', 'A. 仅体检', '', ''],
+        '试题（选项B）': ['B. 以罚代管', 'B. 个体化干预', '', ''],
+        '试题（选项C）': ['C. 事后补救', 'C. 过程管理', '', ''],
+        '试题（选项D）': ['D. 只重结果', 'D. 结果评估', '', ''],
+        '试题（选项E）': ['', 'E. 全程管理', '', ''],
+        '图片位置': ['', '', '', ''],
+        '正确答案': ['A', 'A,B,C', '正确', '健康评估、健康干预、健康教育'],
+        '难度代码': ['3（中等）', '4（困难）', '2（简单）', '3（中等）'],
+        '一致性代码': ['4（高）', '5（很高）', '3（中等）', '4（高）'],
+        '解析': [
             '安全管理应以预防为主。',
             '健康管理包括个体化干预、过程管理等。',
             '健康教育是健康管理师的重要职责。',
@@ -44,8 +44,8 @@ def create_question_bank_template():
         ]
     }
     
-    # 创建DataFrame，确保题库名称为第一列
-    columns = ['题库名称\nBank Name', 'ID\nID', '序号\nSerial Number', '认定点代码\nCertification Point Code', '题型代码\nQuestion Type', '题号\nQuestion Number', '试题（题干）\nQuestion Stem', '试题（选项A）\nOption A', '试题（选项B）\nOption B', '试题（选项C）\nOption C', '试题（选项D）\nOption D', '试题（选项E）\nOption E', '【图】及位置\nImage Location', '正确答案\nCorrect Answer', '难度代码\nDifficulty Code', '一致性代码\nConsistency Code', '解析\nAnalysis']
+    # 创建DataFrame，使用中文单行表头
+    columns = ['题库名称', 'ID', '序号', '认定点代码', '题型代码', '题号', '试题（题干）', '试题（选项A）', '试题（选项B）', '试题（选项C）', '试题（选项D）', '试题（选项E）', '图片位置', '正确答案', '难度代码', '一致性代码', '解析']
     df = pd.DataFrame(template_data, columns=columns)
     
     # 创建Excel工作簿
@@ -82,7 +82,7 @@ def create_question_bank_template():
         'J': 20,  # 试题（选项C）
         'K': 20,  # 试题（选项D）
         'L': 20,  # 试题（选项E）
-        'M': 15,  # 【图】及位置
+        'M': 15,  # 图片位置
         'N': 15,  # 正确答案
         'O': 12,  # 难度代码
         'P': 12,  # 一致性代码

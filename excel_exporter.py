@@ -1,3 +1,9 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""
+Excel导出器 - 支持中文单行表头格式
+"""
+
 import pandas as pd
 import os
 from sqlalchemy.orm import sessionmaker
@@ -7,8 +13,16 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment
 from openpyxl.utils.dataframe import dataframe_to_rows
 
+# 中文单行表头定义
+CHINESE_HEADERS = [
+    '题库名称', 'ID', '序号', '认定点代码', '题型代码', '题号',
+    '试题（题干）', '试题（选项A）', '试题（选项B）', '试题（选项C）',
+    '试题（选项D）', '试题（选项E）', '图片位置', '正确答案',
+    '难度代码', '一致性代码', '解析'
+]
+
 def apply_excel_template_style(df, output_path, sheet_name="题库", workbook=None, is_paper_rule=False):
-    """应用Excel模板样式"""
+    """应用Excel模板样式 - 中文单行表头格式"""
     if workbook is None:
         wb = Workbook()
     else:
@@ -29,25 +43,19 @@ def apply_excel_template_style(df, output_path, sheet_name="题库", workbook=No
     header_fill = PatternFill(start_color="366092", end_color="366092", fill_type="solid")
     header_alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
     
-    # 分离中英文表头
+    # 添加中文单行表头
     headers = df.columns.tolist()
-    chinese_headers = [h.split('\n')[0] if '\n' in h else h for h in headers]
-    english_headers = [h.split('\n')[1] if '\n' in h else h for h in headers]
+    ws.append(headers)
     
-    # 添加中英文表头
-    ws.append(chinese_headers)
-    ws.append(english_headers)
-    
-    # 添加数据，从第3行开始
+    # 添加数据，从第2行开始
     for index, row in df.iterrows():
         ws.append([row[col] for col in df.columns])
     
-    # 设置表头样式（仅应用于第1、2行）
-    for row in [ws[1], ws[2]]:
-        for cell in row:
-            cell.font = header_font
-            cell.fill = header_fill
-            cell.alignment = header_alignment
+    # 设置表头样式（仅应用于第1行）
+    for cell in ws[1]:
+        cell.font = header_font
+        cell.fill = header_fill
+        cell.alignment = header_alignment
     
     # 根据不同的模板类型设置列宽
     if is_paper_rule:
@@ -73,7 +81,7 @@ def apply_excel_template_style(df, output_path, sheet_name="题库", workbook=No
             'J': 20,  # 试题（选项C）
             'K': 20,  # 试题（选项D）
             'L': 20,  # 试题（选项E）
-            'M': 15,  # 【图】及位置
+            'M': 15,  # 图片位置
             'N': 15,  # 正确答案
             'O': 12,  # 难度代码
             'P': 12,  # 一致性代码
@@ -92,7 +100,7 @@ def apply_excel_template_style(df, output_path, sheet_name="题库", workbook=No
 
 def export_questions_to_excel(questions, output_path, bank_name="样例题库"):
     """
-    将题目列表导出为Excel文件
+    将题目列表导出为Excel文件 - 中文单行表头格式
     """
     # 准备数据框架
     data = []
@@ -105,25 +113,25 @@ def export_questions_to_excel(questions, output_path, bank_name="样例题库"):
         option_d = next((opt['text'] for opt in options if opt['key'] == 'D'), "")
         option_e = next((opt['text'] for opt in options if opt['key'] == 'E'), "")
         
-        # 创建行数据
+        # 创建行数据 - 使用中文单行表头
         row = {
-            '题库名称\nQuestion Bank Name': bank_name,
-            '试题ID\nQuestion ID': q.get("id", ""),
-            '序号\nSerial Number': "",
-            '认定点代码\nCertification Point Code': "",
-            '题型代码\nQuestion Type Code': q.get("type_name", ""),
-            '题号\nQuestion Number': "",
-            '试题（题干）\nQuestion Stem': q.get("stem", ""),
-            '试题（选项A）\nOption A': option_a,
-            '试题（选项B）\nOption B': option_b,
-            '试题（选项C）\nOption C': option_c,
-            '试题（选项D）\nOption D': option_d,
-            '试题（选项E）\nOption E': option_e,
-            '【图】及位置\nImage Location': "",
-            '正确答案\nCorrect Answer': q.get("answer", ""),
-            '难度代码\nDifficulty Code': f"{int(float(q.get('difficulty', 0.5))*5)}（{'很简单' if float(q.get('difficulty', 0.5)) < 0.2 else '简单' if float(q.get('difficulty', 0.5)) < 0.4 else '中等' if float(q.get('difficulty', 0.5)) < 0.6 else '困难' if float(q.get('difficulty', 0.5)) < 0.8 else '很难'}）",
-            '一致性代码\nConsistency Code': "3（中等）",
-            '解析\nAnalysis': q.get("explanation", "")
+            '题库名称': bank_name,
+            'ID': q.get("id", ""),
+            '序号': "",
+            '认定点代码': "",
+            '题型代码': q.get("type_name", ""),
+            '题号': "",
+            '试题（题干）': q.get("stem", ""),
+            '试题（选项A）': option_a,
+            '试题（选项B）': option_b,
+            '试题（选项C）': option_c,
+            '试题（选项D）': option_d,
+            '试题（选项E）': option_e,
+            '图片位置': "",
+            '正确答案': q.get("answer", ""),
+            '难度代码': f"{int(float(q.get('difficulty', 0.5))*5)}",
+            '一致性代码': "3",
+            '解析': q.get("explanation", "")
         }
         data.append(row)
     
@@ -142,7 +150,7 @@ def export_questions_to_excel(questions, output_path, bank_name="样例题库"):
 
 def export_db_questions_to_excel(db_session, output_path, bank_name=None):
     """
-    从数据库导出题目到Excel文件
+    从数据库导出题目到Excel文件 - 中文单行表头格式
     """
     # 查询题目
     query = db_session.query(Question)
@@ -156,25 +164,29 @@ def export_db_questions_to_excel(db_session, output_path, bank_name=None):
     # 准备数据框架
     data = []
     for q in questions:
-        # 创建行数据
+        # 获取题库名称
+        question_bank = db_session.query(QuestionBank).filter_by(id=q.question_bank_id).first()
+        current_bank_name = question_bank.name if question_bank else "未知题库"
+        
+        # 创建行数据 - 使用中文单行表头
         row = {
-            '题库名称\nQuestion Bank Name': q.question_bank.name if q.question_bank else "",
-            '试题ID\nQuestion ID': q.id,
-            '序号\nSerial Number': "",
-            '认定点代码\nCertification Point Code': "",
-            '题型代码\nQuestion Type Code': q.question_type_code,
-            '题号\nQuestion Number': "",
-            '试题（题干）\nQuestion Stem': q.stem,
-            '试题（选项A）\nOption A': q.option_a,
-            '试题（选项B）\nOption B': q.option_b,
-            '试题（选项C）\nOption C': q.option_c,
-            '试题（选项D）\nOption D': q.option_d,
-            '试题（选项E）\nOption E': q.option_e,
-            '【图】及位置\nImage Location': q.image_info,
-            '正确答案\nCorrect Answer': q.correct_answer,
-            '难度代码\nDifficulty Code': q.difficulty_code,
-            '一致性代码\nConsistency Code': q.consistency_code,
-            '解析\nAnalysis': q.analysis
+            '题库名称': current_bank_name,
+            'ID': q.id or "",
+            '序号': q.seq_num or "",
+            '认定点代码': q.assessment_code or "",
+            '题型代码': q.question_type_code or "",
+            '题号': q.question_number or "",
+            '试题（题干）': q.question_stem or "",
+            '试题（选项A）': q.option_a or "",
+            '试题（选项B）': q.option_b or "",
+            '试题（选项C）': q.option_c or "",
+            '试题（选项D）': q.option_d or "",
+            '试题（选项E）': q.option_e or "",
+            '图片位置': q.image_location or "",
+            '正确答案': q.correct_answer or "",
+            '难度代码': q.difficulty_code or "",
+            '一致性代码': q.consistency_code or "",
+            '解析': q.analysis or ""
         }
         data.append(row)
     
@@ -193,23 +205,22 @@ def export_db_questions_to_excel(db_session, output_path, bank_name=None):
 
 def export_paper_rules_to_excel(rules, output_path):
     """
-    将组卷规则导出为Excel文件
+    导出组卷规则到Excel文件 - 中文单行表头格式
     """
     # 准备数据框架
     data = []
     for rule in rules:
         row = {
-            '题库名称\nQuestion Bank Name': rule.get('bank_name', ''),
-            '题型代码\nQuestion Type Code': rule.get('question_type', ''),
-            '认定点代码\nCertification Point Code': rule.get('cert_point', ''),
-            '难度代码\nDifficulty Code': rule.get('difficulty', ''),
-            '题量\nQuestion Count': rule.get('count', 0),
-            '分值\nScore Value': rule.get('score_per_question', 0),
-            '备注\nRemarks': rule.get('remarks', '')
+            '题库名称': rule.get('bank_name', ''),
+            '题型代码': rule.get('question_type', ''),
+            '认定点代码': rule.get('assessment_code', ''),
+            '难度代码': rule.get('difficulty', ''),
+            '题目数量': rule.get('count', 0),
+            '备注': rule.get('note', '')
         }
         data.append(row)
     
-    # 创建DataFrame并导出为Excel
+    # 创建DataFrame
     df = pd.DataFrame(data)
     
     # 确保输出目录存在
@@ -217,10 +228,27 @@ def export_paper_rules_to_excel(rules, output_path):
     if output_dir and not os.path.exists(output_dir):
         os.makedirs(output_dir, exist_ok=True)
     
-    # 应用Excel模板样式，指定为组卷规则模板
+    # 应用Excel模板样式
     apply_excel_template_style(df, output_path, sheet_name="组卷规则", is_paper_rule=True)
     
     return len(data)
 
-# 此模块用于将题目数据导出到Excel文件
-# 可通过其他模块调用相关导出函数
+def main():
+    """主函数 - 用于测试"""
+    # 数据库连接
+    engine = create_engine('sqlite:///question_bank.db')
+    Session = sessionmaker(bind=engine)
+    session = Session()
+    
+    try:
+        # 测试导出
+        output_path = 'exported_questions.xlsx'
+        count = export_db_questions_to_excel(session, output_path)
+        print(f"导出完成: {count} 条记录")
+        print(f"文件保存至: {output_path}")
+    
+    finally:
+        session.close()
+
+if __name__ == "__main__":
+    main()
