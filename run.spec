@@ -7,14 +7,28 @@ a = Analysis(
     binaries=[],
     datas=[
         ('templates', 'templates'),
+        ('uploads', 'uploads'),
         ('standard_field_config.json', '.'),
-        ('requirements.txt', '.')
+        ('requirements.txt', '.'),
+        ('使用说明.txt', '.')
     ],
     hiddenimports=[
         'sqlalchemy.sql.default_comparator',
+        'sqlalchemy.dialects.sqlite',
         'flask',
         'openpyxl',
-        'werkzeug'
+        'werkzeug',
+        'rapidfuzz',
+        'pandas',
+        'numpy',
+        'docx',
+        'PIL',
+        'json',
+        'datetime',
+        'uuid',
+        'threading',
+        'queue',
+        'logging'
     ],
     hookspath=[],
     hooksconfig={},

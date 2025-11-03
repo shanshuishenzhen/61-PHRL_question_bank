@@ -186,6 +186,12 @@ index_template = """
         .btn-success:hover {
             background-color: #1e7e34;
         }
+        .btn-danger {
+            background-color: #dc3545;
+        }
+        .btn-danger:hover {
+            background-color: #c82333;
+        }
         .btn-warning {
             background-color: #ffc107;
             color: #212529;
@@ -313,6 +319,7 @@ index_template = """
             <a href="/papers" class="nav-link">📋 试卷管理</a>
             <a href="/upload-paper-rule" class="nav-link">📤 上传组卷规则</a>
             <a href="/banks" class="nav-link">📚 题库管理</a>
+            <a href="/duplicate" class="nav-link">🔍 查重管理</a>
             <form method="post" action="{{ url_for('restart_system') }}" style="display: inline-block; margin-left: 20px;" 
                   onsubmit="return confirm('确定要重启系统吗？这将重新加载所有配置。')">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -3641,6 +3648,851 @@ def restart_system():
     except Exception as e:
         flash(f"重启失败: {e}", "error")
         return redirect(url_for('index'))
+
+# ==================== 查重功能路由 ====================
+from duplicate_service import DuplicateService
+
+# 全局查重服务实例
+_duplicate_service = None
+
+def get_duplicate_service():
+    """获取查重服务实例，传入数据库会话"""
+    global _duplicate_service
+    if _duplicate_service is None:
+        db = SessionLocal()
+        _duplicate_service = DuplicateService(app.config['UPLOAD_FOLDER'], db_session=db)
+    return _duplicate_service
+
+@app.route('/duplicate')
+def duplicate_management():
+    """查重管理页面"""
+    return render_template_string(duplicate_template)
+
+@app.route('/duplicate/upload', methods=['POST'])
+def duplicate_upload():
+    """文件上传接口"""
+    try:
+        if 'file' not in request.files:
+            return jsonify({'success': False, 'message': '未选择文件'})
+        
+        file = request.files['file']
+        if file.filename == '':
+            return jsonify({'success': False, 'message': '未选择文件'})
+        
+        if not allowed_file(file.filename):
+            return jsonify({'success': False, 'message': '文件格式不支持，请上传Excel文件'})
+        
+        # 保存文件
+        filename = secure_filename(file.filename)
+        timestamp = int(time.time())
+        unique_filename = f"{timestamp}_{filename}"
+        file_path = os.path.join(app.config['UPLOAD_FOLDER'], unique_filename)
+        file.save(file_path)
+        
+        return jsonify({
+            'success': True, 
+            'message': '文件上传成功',
+            'file_path': file_path,
+            'filename': unique_filename
+        })
+        
+    except Exception as e:
+        return jsonify({'success': False, 'message': f'上传失败: {str(e)}'})
+
+@app.route('/duplicate/check', methods=['POST'])
+def duplicate_check():
+    """执行查重检测"""
+    try:
+        data = request.get_json()
+        file_path = data.get('file_path')
+        check_mode = data.get('check_mode', 'single')  # single 或 double
+        detection_mode = data.get('detection_mode', 'smart')  # stem_only, options_only, complete, smart
+        stem_threshold = float(data.get('stem_threshold', 0.8))
+        options_threshold = float(data.get('options_threshold', 0.8))
+        
+        if not file_path or not os.path.exists(file_path):
+            return jsonify({'success': False, 'message': '文件不存在'})
+        
+        # 启动异步查重任务
+        duplicate_service = get_duplicate_service()
+        task_id = duplicate_service.start_duplicate_check(
+            file_path=file_path,
+            check_mode=check_mode,
+            detection_mode=detection_mode,
+            stem_threshold=stem_threshold,
+            options_threshold=options_threshold
+        )
+        
+        return jsonify({
+            'success': True,
+            'message': '查重任务已启动',
+            'task_id': task_id
+        })
+        
+    except Exception as e:
+        return jsonify({'success': False, 'message': f'启动查重失败: {str(e)}'})
+
+@app.route('/duplicate/progress/<task_id>')
+def duplicate_progress(task_id):
+    """查询进度"""
+    try:
+        duplicate_service = get_duplicate_service()
+        progress = duplicate_service.get_progress(task_id)
+        return jsonify(progress)
+    except Exception as e:
+        return jsonify({'success': False, 'message': f'获取进度失败: {str(e)}'})
+
+@app.route('/duplicate/download/<task_id>')
+def duplicate_download(task_id):
+    """下载结果"""
+    try:
+        duplicate_service = get_duplicate_service()
+        result_file = duplicate_service.get_result_file(task_id)
+        if result_file and os.path.exists(result_file):
+            return send_file(result_file, as_attachment=True)
+        else:
+            flash('结果文件不存在或已被删除', 'error')
+            return redirect(url_for('duplicate_management'))
+    except Exception as e:
+        flash(f'下载失败: {str(e)}', 'error')
+        return redirect(url_for('duplicate_management'))
+
+@app.route('/duplicate/stop/<task_id>', methods=['POST'])
+def duplicate_stop(task_id):
+    """停止查重任务"""
+    try:
+        duplicate_service = get_duplicate_service()
+        result = duplicate_service.stop_task(task_id)
+        return jsonify(result)
+    except Exception as e:
+        return jsonify({'success': False, 'message': f'停止任务失败: {str(e)}'})
+
+@app.route('/duplicate/compare-upload', methods=['POST'])
+def duplicate_compare_upload():
+    """AB表对比文件上传接口"""
+    try:
+        if 'file_a' not in request.files or 'file_b' not in request.files:
+            return jsonify({'success': False, 'message': '请选择A表和B表文件'})
+        
+        file_a = request.files['file_a']
+        file_b = request.files['file_b']
+        
+        if file_a.filename == '' or file_b.filename == '':
+            return jsonify({'success': False, 'message': '请选择A表和B表文件'})
+        
+        if not allowed_file(file_a.filename) or not allowed_file(file_b.filename):
+            return jsonify({'success': False, 'message': '文件格式不支持，请上传Excel文件'})
+        
+        # 保存A表文件
+        filename_a = secure_filename(file_a.filename)
+        timestamp = int(time.time())
+        unique_filename_a = f"{timestamp}_A_{filename_a}"
+        file_path_a = os.path.join(app.config['UPLOAD_FOLDER'], unique_filename_a)
+        file_a.save(file_path_a)
+        
+        # 保存B表文件
+        filename_b = secure_filename(file_b.filename)
+        unique_filename_b = f"{timestamp}_B_{filename_b}"
+        file_path_b = os.path.join(app.config['UPLOAD_FOLDER'], unique_filename_b)
+        file_b.save(file_path_b)
+        
+        return jsonify({
+            'success': True, 
+            'message': 'A表和B表文件上传成功',
+            'file_path_a': file_path_a,
+            'file_path_b': file_path_b,
+            'filename_a': unique_filename_a,
+            'filename_b': unique_filename_b
+        })
+        
+    except Exception as e:
+        return jsonify({'success': False, 'message': f'上传失败: {str(e)}'})
+
+@app.route('/duplicate/compare', methods=['POST'])
+def duplicate_compare():
+    """执行AB表对比查重"""
+    try:
+        data = request.get_json()
+        file_path_a = data.get('file_path_a')
+        file_path_b = data.get('file_path_b')
+        detection_mode = data.get('detection_mode', 'smart')
+        stem_threshold = float(data.get('stem_threshold', 0.8))
+        options_threshold = float(data.get('options_threshold', 0.8))
+        
+        if not file_path_a or not file_path_b:
+            return jsonify({'success': False, 'message': 'A表和B表文件路径不能为空'})
+        
+        if not os.path.exists(file_path_a) or not os.path.exists(file_path_b):
+            return jsonify({'success': False, 'message': 'A表或B表文件不存在'})
+        
+        # 启动异步AB表对比任务
+        duplicate_service = get_duplicate_service()
+        task_id = duplicate_service.start_table_compare(
+            file_path_a=file_path_a,
+            file_path_b=file_path_b,
+            detection_mode=detection_mode,
+            stem_threshold=stem_threshold,
+            options_threshold=options_threshold
+        )
+        
+        return jsonify({
+            'success': True,
+            'message': 'AB表对比任务已启动',
+            'task_id': task_id
+        })
+        
+    except Exception as e:
+        return jsonify({'success': False, 'message': f'启动AB表对比失败: {str(e)}'})
+
+@app.route('/duplicate/banks')
+def duplicate_banks():
+    """获取题库列表"""
+    try:
+        db = get_db()
+        banks = db.query(QuestionBank).all()
+        
+        bank_list = []
+        for bank in banks:
+            question_count = db.query(Question).filter(Question.question_bank_id == bank.id).count()
+            bank_list.append({
+                'id': bank.id,
+                'name': bank.name,
+                'question_count': question_count
+            })
+        
+        return jsonify({
+            'success': True,
+            'banks': bank_list
+        })
+        
+    except Exception as e:
+        return jsonify({'success': False, 'message': f'获取题库列表失败: {str(e)}'})
+    finally:
+        if 'db' in locals():
+            db.close()
+
+@app.route('/duplicate/bank-check', methods=['POST'])
+def duplicate_bank_check():
+    """执行题库查重"""
+    try:
+        data = request.get_json()
+        bank_id = data.get('bank_id')
+        detection_mode = data.get('detection_mode', 'smart')
+        stem_threshold = float(data.get('stem_threshold', 0.8))
+        options_threshold = float(data.get('options_threshold', 0.8))
+        
+        if not bank_id:
+            return jsonify({'success': False, 'message': '题库ID不能为空'})
+        
+        # 启动异步题库查重任务
+        duplicate_service = get_duplicate_service()
+        task_id = duplicate_service.start_bank_check(
+            bank_id=bank_id,
+            detection_mode=detection_mode,
+            stem_threshold=stem_threshold,
+            options_threshold=options_threshold
+        )
+        
+        return jsonify({
+            'success': True,
+            'message': '题库查重任务已启动',
+            'task_id': task_id
+        })
+        
+    except Exception as e:
+        return jsonify({'success': False, 'message': f'启动题库查重失败: {str(e)}'})
+
+# 查重管理页面模板
+duplicate_template = """
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>查重管理 - 题库管理系统</title>
+    <style>
+        body { 
+            font-family: 'Microsoft YaHei', sans-serif; 
+            margin: 20px; 
+            background-color: #f5f5f5;
+        }
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            background: white;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        .header {
+            text-align: center;
+            margin-bottom: 30px;
+            padding-bottom: 20px;
+            border-bottom: 2px solid #007bff;
+        }
+        .nav-tabs {
+            display: flex;
+            justify-content: center;
+            margin-bottom: 30px;
+            border-bottom: 1px solid #dee2e6;
+        }
+        .nav-tabs .nav-link {
+            border: 1px solid transparent;
+            border-top-left-radius: 0.25rem;
+            border-top-right-radius: 0.25rem;
+            padding: 0.5rem 1rem;
+            margin-right: 5px;
+            color: #495057;
+            text-decoration: none;
+            font-weight: 500;
+        }
+        .nav-tabs .nav-link:hover {
+            border-color: #e9ecef #e9ecef #dee2e6;
+        }
+        .nav-tabs .nav-link.active {
+            color: #007bff;
+            background-color: #fff;
+            border-color: #dee2e6 #dee2e6 #fff;
+        }
+        .upload-section {
+            background: #f8f9fa;
+            padding: 20px;
+            border-radius: 8px;
+            margin-bottom: 30px;
+        }
+        .form-group {
+            margin-bottom: 20px;
+        }
+        .form-label {
+            display: block;
+            margin-bottom: 5px;
+            font-weight: bold;
+            color: #333;
+        }
+        .form-control {
+            width: 100%;
+            padding: 10px;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            font-size: 14px;
+        }
+        .btn {
+            display: inline-block;
+            padding: 10px 20px;
+            background-color: #007bff;
+            color: white;
+            text-decoration: none;
+            border-radius: 5px;
+            border: none;
+            cursor: pointer;
+            transition: background-color 0.3s;
+        }
+        .btn:hover {
+            background-color: #0056b3;
+        }
+        .btn-success {
+            background-color: #28a745;
+        }
+        .btn-success:hover {
+            background-color: #1e7e34;
+        }
+        .progress-section {
+            display: none;
+            background: #e9ecef;
+            padding: 20px;
+            border-radius: 8px;
+            margin-bottom: 20px;
+        }
+        .progress-bar {
+            width: 100%;
+            height: 20px;
+            background-color: #f8f9fa;
+            border-radius: 10px;
+            overflow: hidden;
+            margin-bottom: 10px;
+        }
+        .progress-fill {
+            height: 100%;
+            background-color: #007bff;
+            transition: width 0.3s ease;
+        }
+        .log-output {
+            background: #f8f9fa;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            padding: 10px;
+            height: 200px;
+            overflow-y: auto;
+            font-family: monospace;
+            font-size: 12px;
+        }
+        .alert {
+            padding: 12px;
+            margin-bottom: 20px;
+            border-radius: 4px;
+        }
+        .alert-success {
+            background-color: #d4edda;
+            color: #155724;
+            border: 1px solid #c3e6cb;
+        }
+        .alert-error {
+            background-color: #f8d7da;
+            color: #721c24;
+            border: 1px solid #f5c6cb;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>🔍 查重管理</h1>
+            <p>题库查重检测工具</p>
+        </div>
+        
+        <div class="nav-tabs">
+            <a href="/" class="nav-link">🏠 首页</a>
+            <a href="/papers" class="nav-link">📋 试卷管理</a>
+            <a href="/upload-paper-rule" class="nav-link">📤 上传组卷规则</a>
+            <a href="/banks" class="nav-link">📚 题库管理</a>
+            <a href="/duplicate" class="nav-link active">🔍 查重管理</a>
+        </div>
+        
+        <div id="alert-container"></div>
+
+        <!-- 查重模式选择 -->
+        <div class="upload-section">
+            <h3>🔍 查重模式选择</h3>
+            <div class="form-group">
+                <label class="form-label">选择查重类型:</label>
+                <div style="display: flex; gap: 15px; margin-top: 10px;">
+                    <label style="display: flex; align-items: center; cursor: pointer;">
+                        <input type="radio" name="duplicate-type" value="single-file" checked style="margin-right: 8px;">
+                        <span>📄 单文件查重</span>
+                    </label>
+                    <label style="display: flex; align-items: center; cursor: pointer;">
+                        <input type="radio" name="duplicate-type" value="compare-tables" style="margin-right: 8px;">
+                        <span>🔄 AB表对比</span>
+                    </label>
+                    <label style="display: flex; align-items: center; cursor: pointer;">
+                        <input type="radio" name="duplicate-type" value="bank-check" style="margin-right: 8px;">
+                        <span>🏦 题库查重</span>
+                    </label>
+                </div>
+            </div>
+        </div>
+
+        <!-- 单文件查重 -->
+        <div class="upload-section" id="single-file-section">
+            <h3>📤 单文件查重</h3>
+            <form id="upload-form" enctype="multipart/form-data">
+                <div class="form-group">
+                    <label class="form-label" for="file">选择Excel文件:</label>
+                    <input type="file" id="file" name="file" class="form-control" accept=".xlsx" required>
+                </div>
+                <button type="submit" class="btn">上传文件</button>
+            </form>
+        </div>
+
+        <!-- AB表对比 -->
+        <div class="upload-section" id="compare-tables-section" style="display: none;">
+            <h3>🔄 AB表对比查重</h3>
+            <form id="compare-upload-form" enctype="multipart/form-data">
+                <div class="form-group">
+                    <label class="form-label" for="file-a">选择A表Excel文件:</label>
+                    <input type="file" id="file-a" name="file_a" class="form-control" accept=".xlsx" required>
+                </div>
+                <div class="form-group">
+                    <label class="form-label" for="file-b">选择B表Excel文件:</label>
+                    <input type="file" id="file-b" name="file_b" class="form-control" accept=".xlsx" required>
+                </div>
+                <button type="submit" class="btn">上传文件</button>
+            </form>
+        </div>
+
+        <!-- 题库查重 -->
+        <div class="upload-section" id="bank-check-section" style="display: none;">
+            <h3>🏦 题库查重</h3>
+            <div class="form-group">
+                <label class="form-label" for="bank-select">选择要查重的题库:</label>
+                <select id="bank-select" class="form-control">
+                    <option value="">请选择题库...</option>
+                </select>
+            </div>
+            <button id="bank-check-btn" class="btn">开始题库查重</button>
+        </div>
+
+        <div class="upload-section" id="config-section" style="display: none;">
+            <h3>⚙️ 查重配置</h3>
+            <div class="form-group">
+                <label class="form-label" for="detection-mode">匹配模式:</label>
+                <select id="detection-mode" class="form-control">
+                    <option value="smart">智能匹配（推荐）</option>
+                    <option value="stem_only">仅题干匹配</option>
+                    <option value="options_only">仅选项匹配</option>
+                    <option value="complete">完整匹配</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <label class="form-label" for="stem-threshold">题干相似度阈值:</label>
+                <input type="range" id="stem-threshold" min="0.5" max="1.0" step="0.05" value="0.8" class="form-control">
+                <span id="stem-threshold-value">0.8</span>
+            </div>
+            <div class="form-group">
+                <label class="form-label" for="options-threshold">选项相似度阈值:</label>
+                <input type="range" id="options-threshold" min="0.5" max="1.0" step="0.05" value="0.8" class="form-control">
+                <span id="options-threshold-value">0.8</span>
+            </div>
+            <button id="start-check" class="btn btn-success">开始查重</button>
+        </div>
+        
+        <div class="progress-section" id="progress-section">
+            <h3>📊 查重进度</h3>
+            <div class="progress-bar">
+                <div class="progress-fill" id="progress-fill" style="width: 0%"></div>
+            </div>
+            <div id="progress-text">准备中...</div>
+            <div class="log-output" id="log-output"></div>
+            <div style="margin-top: 15px;">
+                <button id="stop-check" class="btn btn-danger" style="display: none;">⏹️ 停止查重</button>
+            </div>
+            <div id="download-section" style="display: none; margin-top: 20px;">
+                <button id="download-btn" class="btn btn-success">📥 下载结果</button>
+            </div>
+        </div>
+    </div>
+    
+    <script>
+        let currentTaskId = null;
+        let currentFilePath = null;
+        let currentFilePathA = null;
+        let currentFilePathB = null;
+        let currentDuplicateType = 'single-file';
+        
+        // 页面加载时初始化
+        document.addEventListener('DOMContentLoaded', function() {
+            // 加载题库列表
+            loadBankList();
+            
+            // 设置模式切换事件
+            const duplicateTypeRadios = document.querySelectorAll('input[name="duplicate-type"]');
+            duplicateTypeRadios.forEach(radio => {
+                radio.addEventListener('change', function() {
+                    currentDuplicateType = this.value;
+                    switchDuplicateMode(this.value);
+                });
+            });
+        });
+        
+        // 切换查重模式
+        function switchDuplicateMode(mode) {
+            // 停止当前的进度轮询
+            if (progressInterval) {
+                clearInterval(progressInterval);
+                progressInterval = null;
+            }
+            
+            // 隐藏所有模式的界面
+            document.getElementById('single-file-section').style.display = 'none';
+            document.getElementById('compare-tables-section').style.display = 'none';
+            document.getElementById('bank-check-section').style.display = 'none';
+            document.getElementById('config-section').style.display = 'none';
+            document.getElementById('progress-section').style.display = 'none';
+            
+            // 隐藏停止按钮
+            document.getElementById('stop-check').style.display = 'none';
+            
+            // 重置状态
+            currentTaskId = null;
+            currentFilePath = null;
+            currentFilePathA = null;
+            currentFilePathB = null;
+            
+            // 显示对应模式的界面
+            switch(mode) {
+                case 'single-file':
+                    document.getElementById('single-file-section').style.display = 'block';
+                    break;
+                case 'compare-tables':
+                    document.getElementById('compare-tables-section').style.display = 'block';
+                    break;
+                case 'bank-check':
+                    document.getElementById('bank-check-section').style.display = 'block';
+                    break;
+            }
+        }
+        
+        // 加载题库列表
+        function loadBankList() {
+            fetch('/duplicate/banks')
+            .then(response => response.json())
+            .then(data => {
+                if (data.success) {
+                    const bankSelect = document.getElementById('bank-select');
+                    bankSelect.innerHTML = '<option value="">请选择题库...</option>';
+                    data.banks.forEach(bank => {
+                        const option = document.createElement('option');
+                        option.value = bank.id;
+                        option.textContent = `${bank.name} (${bank.question_count}题)`;
+                        bankSelect.appendChild(option);
+                    });
+                }
+            })
+            .catch(error => {
+                console.error('加载题库列表失败:', error);
+            });
+        }
+        
+        // 阈值滑块事件
+        document.getElementById('stem-threshold').addEventListener('input', function() {
+            document.getElementById('stem-threshold-value').textContent = this.value;
+        });
+        
+        document.getElementById('options-threshold').addEventListener('input', function() {
+            document.getElementById('options-threshold-value').textContent = this.value;
+        });
+        
+        // 单文件上传
+        document.getElementById('upload-form').addEventListener('submit', function(e) {
+            e.preventDefault();
+            
+            const formData = new FormData();
+            const fileInput = document.getElementById('file');
+            formData.append('file', fileInput.files[0]);
+            
+            fetch('/duplicate/upload', {
+                method: 'POST',
+                body: formData
+            })
+            .then(response => response.json())
+            .then(data => {
+                if (data.success) {
+                    showAlert('文件上传成功！', 'success');
+                    currentFilePath = data.file_path;
+                    document.getElementById('config-section').style.display = 'block';
+                } else {
+                    showAlert(data.message, 'error');
+                }
+            })
+            .catch(error => {
+                showAlert('上传失败: ' + error.message, 'error');
+            });
+        });
+        
+        // AB表对比上传
+        document.getElementById('compare-upload-form').addEventListener('submit', function(e) {
+            e.preventDefault();
+            
+            const formData = new FormData();
+            const fileInputA = document.getElementById('file-a');
+            const fileInputB = document.getElementById('file-b');
+            formData.append('file_a', fileInputA.files[0]);
+            formData.append('file_b', fileInputB.files[0]);
+            
+            fetch('/duplicate/compare-upload', {
+                method: 'POST',
+                body: formData
+            })
+            .then(response => response.json())
+            .then(data => {
+                if (data.success) {
+                    showAlert('文件上传成功！', 'success');
+                    currentFilePathA = data.file_path_a;
+                    currentFilePathB = data.file_path_b;
+                    document.getElementById('config-section').style.display = 'block';
+                } else {
+                    showAlert(data.message, 'error');
+                }
+            })
+            .catch(error => {
+                showAlert('上传失败: ' + error.message, 'error');
+            });
+        });
+        
+        // 题库查重
+        document.getElementById('bank-check-btn').addEventListener('click', function() {
+            const bankId = document.getElementById('bank-select').value;
+            if (!bankId) {
+                showAlert('请选择要查重的题库', 'error');
+                return;
+            }
+            
+            // 设置当前查重类型为题库查重
+            currentDuplicateType = 'bank-check';
+            document.getElementById('config-section').style.display = 'block';
+        });
+        
+        // 开始查重
+        document.getElementById('start-check').addEventListener('click', function() {
+            console.log('开始查重按钮被点击，当前查重类型:', currentDuplicateType);
+            
+            let config = {
+                detection_mode: document.getElementById('detection-mode').value,
+                stem_threshold: document.getElementById('stem-threshold').value,
+                options_threshold: document.getElementById('options-threshold').value
+            };
+            
+            let endpoint = '';
+            
+            switch(currentDuplicateType) {
+                case 'single-file':
+                    if (!currentFilePath) {
+                        showAlert('请先上传文件', 'error');
+                        return;
+                    }
+                    config.file_path = currentFilePath;
+                    endpoint = '/duplicate/check';
+                    break;
+                    
+                case 'compare-tables':
+                    if (!currentFilePathA || !currentFilePathB) {
+                        showAlert('请先上传A表和B表文件', 'error');
+                        return;
+                    }
+                    config.file_path_a = currentFilePathA;
+                    config.file_path_b = currentFilePathB;
+                    endpoint = '/duplicate/compare';
+                    break;
+                    
+                case 'bank-check':
+                    const bankId = document.getElementById('bank-select').value;
+                    console.log('题库查重，选择的题库ID:', bankId);
+                    if (!bankId) {
+                        showAlert('请选择要查重的题库', 'error');
+                        return;
+                    }
+                    config.bank_id = bankId;
+                    endpoint = '/duplicate/bank-check';
+                    console.log('题库查重配置:', config);
+                    break;
+                    
+                default:
+                    showAlert('未知的查重模式', 'error');
+                    return;
+            }
+            
+            console.log('发送请求到:', endpoint, '配置:', config);
+            
+            fetch(endpoint, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify(config)
+            })
+            .then(response => {
+                console.log('收到响应:', response.status);
+                return response.json();
+            })
+            .then(data => {
+                console.log('响应数据:', data);
+                if (data.success) {
+                    currentTaskId = data.task_id;
+                    console.log('任务ID:', currentTaskId);
+                    document.getElementById('progress-section').style.display = 'block';
+                    document.getElementById('stop-check').style.display = 'inline-block';
+                    document.getElementById('download-section').style.display = 'none';
+                    startProgressPolling();
+                } else {
+                    showAlert(data.message, 'error');
+                }
+            })
+            .catch(error => {
+                console.error('请求失败:', error);
+                showAlert('启动查重失败: ' + error.message, 'error');
+            });
+        });
+        
+        // 进度轮询
+        let progressInterval = null;
+        function startProgressPolling() {
+            progressInterval = setInterval(() => {
+                fetch(`/duplicate/progress/${currentTaskId}`)
+                .then(response => response.json())
+                .then(data => {
+                    if (data.success) {
+                        updateProgress(data);
+                        if (data.status === 'completed' || data.status === 'failed' || data.status === 'stopped') {
+                            clearInterval(progressInterval);
+                            progressInterval = null;
+                            document.getElementById('stop-check').style.display = 'none';
+                            if (data.status === 'completed') {
+                                document.getElementById('download-section').style.display = 'block';
+                            }
+                        }
+                    }
+                })
+                .catch(error => {
+                    console.error('获取进度失败:', error);
+                });
+            }, 1000);
+        }
+        
+        // 更新进度显示
+        function updateProgress(data) {
+            const progressFill = document.getElementById('progress-fill');
+            const progressText = document.getElementById('progress-text');
+            const logOutput = document.getElementById('log-output');
+            
+            progressFill.style.width = data.progress + '%';
+            progressText.textContent = data.message || '处理中...';
+            
+            if (data.logs) {
+                logOutput.innerHTML = data.logs.map(log => `<div>${log}</div>`).join('');
+                logOutput.scrollTop = logOutput.scrollHeight;
+            }
+        }
+        
+        // 下载结果
+        document.getElementById('download-btn').addEventListener('click', function() {
+            if (currentTaskId) {
+                window.location.href = `/duplicate/download/${currentTaskId}`;
+            }
+        });
+        
+        // 停止查重
+        document.getElementById('stop-check').addEventListener('click', function() {
+            if (currentTaskId && confirm('确定要停止当前查重任务吗？')) {
+                fetch(`/duplicate/stop/${currentTaskId}`, {
+                    method: 'POST'
+                })
+                .then(response => response.json())
+                .then(data => {
+                    if (data.success) {
+                        showAlert('查重任务已停止', 'success');
+                        if (progressInterval) {
+                            clearInterval(progressInterval);
+                            progressInterval = null;
+                        }
+                        document.getElementById('stop-check').style.display = 'none';
+                        document.getElementById('progress-text').textContent = '任务已停止';
+                    } else {
+                        showAlert('停止任务失败: ' + data.message, 'error');
+                    }
+                })
+                .catch(error => {
+                    console.error('停止任务失败:', error);
+                    showAlert('停止任务失败: ' + error.message, 'error');
+                });
+            }
+        });
+        
+        // 显示提示信息
+        function showAlert(message, type) {
+            const alertContainer = document.getElementById('alert-container');
+            const alertDiv = document.createElement('div');
+            alertDiv.className = `alert alert-${type}`;
+            alertDiv.textContent = message;
+            alertContainer.appendChild(alertDiv);
+            
+            setTimeout(() => {
+                alertDiv.remove();
+            }, 5000);
+        }
+    </script>
+</body>
+</html>
+"""
 
 if __name__ == '__main__':
     app.run(debug=False, host='0.0.0.0', port=5000)
